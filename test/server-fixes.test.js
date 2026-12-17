@@ -1,0 +1,59 @@
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { json, makeRoot, setCookies, settings, startGrafana, startServer, text } from './helpers.js';
+
+const sandbox = makeRoot();
+let grafana;
+let client;
+
+const T0 = 1_760_000_000_000_000_000n; // ns
+const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf-8'));
+const HUGE = `${'x'.repeat(150_000)}needle`; // a match past the first 100000 characters
+
+before(async () => {
+  setCookies(sandbox.root, [{ name: 'grafana_session', value: 'good' }]);
+  grafana = await startGrafana((req, res, url) => {
+    if (url.pathname === '/api/frontend/settings') return json(res, settings);
+    if (url.pathname.endsWith('/query_range')) {
+      const lines = url.searchParams.get('query').includes('huge')
+        ? [[String(T0), `needle ${HUGE}`]]
+        : [[String(T0 + 2_000_000n), 'c'], [String(T0 + 1_000_000n), 'b'], [String(T0), 'a']];
+      return json(res, { status: 'success', data: { resultType: 'streams', result: [{ stream: { app: 'api' }, values: lines }] } });
+    }
+    json(res, {}, 404);
+  });
+  client = await startServer({ ...sandbox.env, PATH: process.env.PATH, SystemRoot: process.env.SystemRoot ?? '', GRAFANA_URL: grafana.url });
+});
+
+after(async () => {
+  await client?.close();
+  await grafana.close();
+  sandbox.cleanup();
+});
+
+test('the three tools declare themselves read-only and open-world', async () => {
+  const { tools } = await client.listTools();
+  assert.equal(tools.length, 3);
+  for (const t of tools) assert.deepEqual({ r: t.annotations?.readOnlyHint, o: t.annotations?.openWorldHint }, { r: true, o: true }, t.name);
+});
+
+test('the server version comes from package.json', () => {
+  assert.equal(client.getServerVersion().version, pkg.version);
+});
+
+test('paging backward uses edge + 1 ns because Loki\'s end is exclusive', async () => {
+  const out = text(await client.callTool({ name: 'loki_query', arguments: { query: '{app="api"}', limit: 3 } }));
+  assert.ok(out.includes(`to="${T0 + 1n}"`), out);
+});
+
+test('paging forward starts at the edge itself', async () => {
+  const out = text(await client.callTool({ name: 'loki_query', arguments: { query: '{app="api"}', limit: 3, direction: 'forward' } }));
+  assert.ok(out.includes(`from="${T0 + 2_000_000n}"`), out);
+});
+
+test('extract only looks at the first 100000 characters of a line', async () => {
+  const out = text(await client.callTool({ name: 'loki_query', arguments: { query: '{huge="1"}', extract: 'needle' } }));
+  const line = out.split('\n').find(l => l.includes('needle'));
+  assert.equal((line.match(/needle/g) ?? []).length, 1); // the match at the start, not the one past the cap
+});
