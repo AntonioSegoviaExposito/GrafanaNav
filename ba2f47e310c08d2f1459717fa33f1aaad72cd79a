@@ -1,0 +1,25 @@
+src/grafana.js
+  s_034befc953f7cd::t_f7dd40a1c18a45 6,65-66,70-74,117
+src/server.js
+  s_034befc953f7cd::t_a995ae99e755c6 38-41
+test/fixes.test.js
+  s_034befc953f7cd::t_9266b81108577b 36-39,48,131-141,155-157
+test/server-fixes.test.js
+  s_034befc953f7cd::t_cf80f2b06bf105 55,59-61
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ba2f47e310c08d2f1459717fa33f1aaad72cd79a",
+  "prompts": {},
+  "sessions": {
+    "s_034befc953f7cd": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d79ce4b1affe5iw0KTgSXK1dIl",
+        "model": "gemini-4-hydrogen"
+      },
+      "human_author": "antoniose <antoniose@ext.inditex.com>"
+    }
+  }
+}
