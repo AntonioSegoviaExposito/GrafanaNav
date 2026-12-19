@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'timers/promises';
 import { mkdir, readFile, rename, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import { BROWSERS, firefoxCookie } from './firefox.js';
+import { BROWSERS, firefoxCookie, pathMatches } from './firefox.js';
 
 export const BASE = (process.env.GRAFANA_URL ?? '').trim().replace(/\/+$/, '');
 const DEFAULT_DATASOURCE = process.env.LOKI_DATASOURCE?.trim();
@@ -79,6 +79,32 @@ function errorText(body) {
   }
 }
 
+// Where a redirect leads, without query or fragment (they may carry tokens), and what it says about the problem:
+// - 'address': same host but another scheme, port or path (http instead of https, a missing sub-path): GRAFANA_URL is wrong.
+// - 'login': Grafana's own sign-in page, or a sign-in provider on another host: the session is missing or expired.
+function redirectInfo(res, url) {
+  const location = res.headers.get('location');
+  if (!location) return { kind: 'login', target: '(no Location header)' };
+  let target;
+  try {
+    target = new URL(location, url);
+  } catch {
+    return { kind: 'login', target: '(invalid Location header)' };
+  }
+  const shown = `${target.origin}${target.pathname}`;
+  const base = new URL(BASE);
+  if (target.hostname !== base.hostname) return { kind: 'login', target: shown };
+  const loginPath = `${base.pathname.replace(/\/+$/, '')}/login`;
+  if (target.origin !== base.origin || !pathMatches(loginPath, target.pathname)) return { kind: 'address', target: shown };
+  return { kind: 'login', target: shown };
+}
+
+function forbiddenHint(path) {
+  return path.startsWith('/api/datasources/')
+    ? ' The signed-in user may lack permission on this datasource, or the browser session may belong to another user or organization.'
+    : ' The signed-in user may lack permission in Grafana, or a proxy/WAF blocked the request.';
+}
+
 const RETRY_DELAYS_MS = [500, 1200];
 let queue = Promise.resolve();
 
@@ -107,7 +133,11 @@ async function grafanaRequest(path, params, deadline) {
   for (let attempt = 0; ;) {
     const res = await fetch(url, { headers: { Cookie: session.cookie, Accept: 'application/json' }, redirect: 'manual', signal: requestSignal(deadline) });
     if (res.status === 401 || (res.status >= 300 && res.status < 400)) {
-      if (fresh) throw new Error(`Grafana rejected the browser session (HTTP ${res.status}). Open ${BASE} in ${BROWSERS}, sign in, and call the tool again.`);
+      const redirect = res.status === 401 ? null : redirectInfo(res, url);
+      if (redirect?.kind === 'address') {
+        throw new Error(`Grafana redirected ${new URL(url).pathname} to ${redirect.target} (HTTP ${res.status}): GRAFANA_URL probably points to the wrong address (http instead of https, a missing sub-path, or another host name). Set GRAFANA_URL to the address you open in the browser.`);
+      }
+      if (fresh) throw new Error(`Grafana rejected the browser session (HTTP ${res.status}${redirect ? `, redirected to ${redirect.target}` : ''}). Open ${BASE} in ${BROWSERS}, sign in, and call the tool again.`);
       await refreshSession();
       fresh = true;
       continue;
@@ -118,8 +148,20 @@ async function grafanaRequest(path, params, deadline) {
       continue;
     }
     const body = await res.text();
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${errorText(body)}`);
-    return JSON.parse(body);
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${errorText(body)}${res.status === 403 ? `.${forbiddenHint(path)}` : ''}`);
+    try {
+      return JSON.parse(body);
+    } catch {
+      // A 200 that is not JSON: usually a sign-in page, or GRAFANA_URL pointing at something that is not Grafana.
+      const type = res.headers.get('content-type') ?? 'no content type';
+      const html = /html/i.test(type) || /^\s*</.test(body);
+      if (html && !fresh) {
+        await refreshSession();
+        fresh = true;
+        continue;
+      }
+      throw new Error(`Grafana answered HTTP ${res.status} with ${type} instead of JSON${html ? ': that looks like a sign-in page or a web page that is not Grafana' : ''}. Open ${BASE} in ${BROWSERS}, sign in, check that GRAFANA_URL is the address of Grafana itself (sub-path included), and call the tool again.`);
+    }
   }
 }
 
@@ -178,8 +220,12 @@ function parseDurationNs(raw) {
   return total > 0 ? BigInt(Math.floor(total * 0.9)) * 1_000_000n : CHUNK_NS;
 }
 
+// Loki says "... exceeds the limit (query length: 721h0m0s, limit: 720h0m0s)": the window to use is the `limit:`
+// duration, not the length of the rejected query. Other wordings fall back to the first duration after a keyword.
 function chunkSizeNs(err) {
-  const hint = /(?:limit|max(?:imum)?|exceeds)[^0-9]*((?:\d+(?:\.\d+)?(?:ns|us|µs|ms|s|m|h|d|w))+)/i.exec(err.message);
+  const duration = '((?:\\d+(?:\\.\\d+)?(?:ns|us|µs|ms|s|m|h|d|w))+)';
+  const hint = new RegExp(`\\blimit:\\s*${duration}`, 'i').exec(err.message)
+    ?? new RegExp(`(?:limit|max(?:imum)?|exceeds)[^0-9]*${duration}`, 'i').exec(err.message);
   const hinted = hint ? parseDurationNs(hint[1]) : CHUNK_NS;
   return hinted > 0n && hinted < CHUNK_NS ? hinted : CHUNK_NS;
 }

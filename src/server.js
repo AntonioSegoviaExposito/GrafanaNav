@@ -1,11 +1,16 @@
 #!/usr/bin/env node
+import { readFileSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { BASE, datasource, exploreUrl, listDatasources, lokiLabels, lokiRange, toNs } from './grafana.js';
 
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf-8'));
 const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const MAX_VALUES = 500;
+// `extract` runs on at most this many characters of each line, so one huge line cannot keep the server busy.
+const EXTRACT_MAX_INPUT = 100_000;
+const READ_ONLY = { readOnlyHint: true, openWorldHint: true };
 const pad = (n, width = 2) => String(n).padStart(width, '0');
 const nsToMs = (ns) => Number(BigInt(ns) / 1_000_000n);
 const pairsOf = (labels) => Object.entries(labels).map(([k, v]) => `${k}=${JSON.stringify(v)}`);
@@ -30,8 +35,10 @@ function compileExtract(pattern) {
 
 function formatLine(line, max, truncate, matcher) {
   if (!matcher) return cut(line, max, truncate);
-  const hits = Array.from(line.matchAll(matcher), m => m[0]).filter(Boolean);
-  return hits.length ? cut(hits.join('  ⋯  '), max, truncate) : '(no `extract` match in line)';
+  const capped = line.length > EXTRACT_MAX_INPUT;
+  const hits = Array.from((capped ? line.slice(0, EXTRACT_MAX_INPUT) : line).matchAll(matcher), m => m[0]).filter(Boolean);
+  if (hits.length) return cut(hits.join('  ⋯  '), max, truncate);
+  return capped ? `(no \`extract\` match in first ${EXTRACT_MAX_INPUT} chars)` : '(no `extract` match in line)';
 }
 
 function stamp(ms) {
@@ -58,7 +65,10 @@ function streams(result, { limit, direction, maxLineLength, truncate, matcher })
   for (const e of entries) out.push(`${stamp(nsToMs(e.ns))}  ${multi ? `s${e.i + 1}  ` : ''}${formatLine(e.line, maxLineLength, truncate, matcher).replace(/\n/g, '\n    ')}`);
   if (capped) {
     const edge = entries.at(-1).ns;
-    out.push('', `Limit of ${limit} lines reached. Next page: same query with ${direction === 'forward' ? 'from' : 'to'}="${edge}" (the boundary line may repeat), or narrow the query.`);
+    // Loki's `end` is exclusive but `start` is inclusive: going backward the next `to` must be edge + 1 ns or other
+    // lines with the very same timestamp as the last one shown would be skipped. The shown boundary line repeats instead.
+    const next = direction === 'forward' ? `from="${edge}"` : `to="${edge + 1n}"`;
+    out.push('', `Limit of ${limit} lines reached. Next page: same query with ${next} (lines with the boundary timestamp may repeat), or narrow the query.`);
   }
   return out;
 }
@@ -80,7 +90,7 @@ function partialNotice({ why, done, total, from, to }) {
 }
 
 const server = new McpServer(
-  { name: 'grafana-nav', version: '1.0.0' },
+  { name: 'grafana-nav', version },
   {
     instructions: [
       'Grafana Loki logs, read with the user\'s Grafana web session taken from Firefox (or Zen, LibreWolf, Waterfox, Floorp).',
@@ -110,6 +120,7 @@ tool(
   'loki_datasources',
   {
     title: 'List Loki datasources',
+    annotations: READ_ONLY,
     description: 'List the Loki datasources of the Grafana instance (uid and name) that the signed-in user can read, marking the one the other tools use when `datasource` is omitted. Pass a name or uid as `datasource` to loki_labels or loki_query to read another one.',
     inputSchema: {},
   },
@@ -125,6 +136,7 @@ tool(
   'loki_labels',
   {
     title: 'Discover Loki labels and values',
+    annotations: READ_ONLY,
     description: [
       'Discover what can go in a LogQL stream selector.',
       '- Without `label`: the label names seen in the range.',
@@ -159,6 +171,7 @@ tool(
   'loki_query',
   {
     title: 'Run a LogQL query',
+    annotations: READ_ONLY,
     description: [
       'Run any LogQL query against Loki through Grafana and print the result.',
       '',
@@ -170,7 +183,7 @@ tool(
       '',
       'Metric queries return series: sum by (level) (count_over_time({app="api"} |= "error" [5m])); also rate, bytes_over_time, and quantile_over_time(0.95, {app="api"} | json | unwrap duration [5m]) by (route). `step` sets the distance between points.',
       '',
-      'Output: a header with result type, datasource and range (local time). Log results list the labels shared by all streams once, then one line per entry: "<time>  [sN]  <line>", where sN points to the stream legend when several streams match. Lines longer than `maxLineLength` are cut at the end (`truncate: "tail"`, default) or in the middle keeping start and end (`truncate: "middle"`). Pass `extract` (a JS regex) to print only matching fragments from huge lines instead of the whole payload. When the limit is reached, the footer gives the `to` (or `from`) of the next page. Metric results print each series\' labels followed by "<time>  <value>" rows.',
+      'Output: a header with result type, datasource and range (local time). Log results list the labels shared by all streams once, then one line per entry: "<time>  [sN]  <line>", where sN points to the stream legend when several streams match. Lines longer than `maxLineLength` are cut at the end (`truncate: "tail"`, default) or in the middle keeping start and end (`truncate: "middle"`). Pass `extract` (a JS regex, applied to the first 100000 characters of each line) to print only matching fragments from huge lines instead of the whole payload. When the limit is reached, the footer gives the `to` (or `from`) of the next page. Metric results print each series\' labels followed by "<time>  <value>" rows.',
       'Errors start with ERR and carry Loki\'s message: syntax errors with line and column, missing matchers, or too much data (narrow the selector or the range).',
     ].join('\n'),
     inputSchema: {
