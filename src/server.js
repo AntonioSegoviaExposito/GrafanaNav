@@ -84,6 +84,11 @@ function series(type, result) {
   return out;
 }
 
+// Appended when a split multi-day range stopped early at the window cap or call deadline.
+function partialNotice({ why, done, total, from, to }) {
+  return `PARTIAL RESULT: stopped after ${done} of ${total} windows (${why}). Covers ${stamp(nsToMs(from))} → ${stamp(nsToMs(to))} ${TZ}. Narrow the time range to see the rest.`;
+}
+
 const server = new McpServer(
   { name: 'grafana-nav', version },
   {
@@ -152,13 +157,13 @@ tool(
     const start = toNs(from);
     const end = toNs(to, { endOfDay: true });
     if (start >= end) throw new Error('`from` must be earlier than `to`.');
-    const { data = [] } = await lokiLabels(ds, label ? `label/${encodeURIComponent(label)}/values` : 'labels', { start, end, query: selector });
+    const { data = [], partial } = await lokiLabels(ds, label ? `label/${encodeURIComponent(label)}/values` : 'labels', { start, end, query: selector });
     const needle = contains?.toLowerCase();
     const all = needle ? data.filter(v => v.toLowerCase().includes(needle)) : data;
     const head = `${label ? `VALUES ${label}` : 'LABELS'}  ·  ${all.length}${contains ? ` containing "${contains}"` : ''}  ·  ${ds.name}${selector ? `  ·  ${selector}` : ''}`;
     const lines = all.length ? all.slice(0, MAX_VALUES) : [`None in this range${selector ? ' for this selector' : ''}.`];
     if (all.length > MAX_VALUES) lines.push('', `… ${all.length - MAX_VALUES} more: narrow with \`contains\` or \`selector\`.`);
-    return [head, '', ...lines].join('\n');
+    return [head, '', ...lines, ...(partial ? ['', partialNotice(partial)] : [])].join('\n');
   },
 );
 
@@ -201,10 +206,10 @@ tool(
     const end = toNs(to, { endOfDay: true });
     if (start >= end) throw new Error('`from` must be earlier than `to`.');
     const matcher = compileExtract(extract);
-    const { data } = await lokiRange(ds, { query, start, end, limit, direction, step });
+    const { data, partial } = await lokiRange(ds, { query, start, end, limit, direction, step });
     const head = `${data.resultType.toUpperCase()}  ·  ${ds.name}  ·  ${stamp(nsToMs(start))} → ${stamp(nsToMs(end))} ${TZ}`;
     const body = data.resultType === 'streams' ? streams(data.result, { limit, direction, maxLineLength, truncate, matcher }) : series(data.resultType, data.result);
-    return [head, '', ...body, ...(link ? ['', `Explore: ${exploreUrl(ds, query, from, to)}`] : [])].join('\n');
+    return [head, '', ...body, ...(partial ? ['', partialNotice(partial)] : []), ...(link ? ['', `Explore: ${exploreUrl(ds, query, from, to)}`] : [])].join('\n');
   },
 );
 
