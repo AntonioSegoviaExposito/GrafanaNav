@@ -1,0 +1,25 @@
+README.md
+  s_9b61460c72437b::t_5b2a0888934772 90
+src/grafana.js
+  s_9b61460c72437b::t_9c6dbe8e8ccce3 45-47,53,67-68,265-266,337,340,343,346,349,354
+src/server.js
+  s_9b61460c72437b::t_fc0364dd40f35d 87
+test/timeouts.test.js
+  s_9b61460c72437b::t_9fb33ab6fb8759 53,56,65,69,78,83-90,115,122,129-130,138
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "28a1bebaed2863f3127c16baaaa56c092dfa0566",
+  "prompts": {},
+  "sessions": {
+    "s_9b61460c72437b": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d79c74d93ffeaplSK1mijkxFvG",
+        "model": "gemini-4-hydrogen"
+      },
+      "human_author": "antoniose <antoniose@ext.inditex.com>"
+    }
+  }
+}
