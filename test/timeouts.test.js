@@ -50,10 +50,10 @@ function range(days) {
   return { start: end - BigInt(days) * DAY_NS, end };
 }
 
-test('a hung request is aborted by GRAFANA_TIMEOUT_MS and does not block the next call', async () => {
+test('a hung request is aborted by the request timeout and does not block the next call', async () => {
   process.env.GRAFANA_TIMEOUT_MS = '300';
   const t0 = Date.now();
-  await assert.rejects(grafanaCall('/hang'), /did not answer within 0\.3s \(GRAFANA_TIMEOUT_MS\)/);
+  await assert.rejects(grafanaCall('/hang'), /did not answer within 0\.3s/);
   assert.ok(Date.now() - t0 < 3000);
   assert.deepEqual(await grafanaCall('/ok'), { ok: true });
 });
@@ -62,11 +62,11 @@ test('a call that never gets an answer fails at the per-call deadline', async ()
   process.env.GRAFANA_TIMEOUT_MS = '5000';
   process.env.GRAFANA_CALL_TIMEOUT_MS = '300';
   const t0 = Date.now();
-  await assert.rejects(grafanaCall('/hang'), /GRAFANA_CALL_TIMEOUT_MS/);
+  await assert.rejects(grafanaCall('/hang'), /exceeded the 0\.3s deadline/);
   assert.ok(Date.now() - t0 < 3000);
 });
 
-test('a split range stops at GRAFANA_MAX_WINDOWS and reports the covered part', async () => {
+test('a split range stops at the window cap and reports the covered part', async () => {
   process.env.GRAFANA_TIMEOUT_MS = '5000';
   process.env.GRAFANA_CALL_TIMEOUT_MS = '60000';
   process.env.GRAFANA_MAX_WINDOWS = '3';
@@ -75,9 +75,17 @@ test('a split range stops at GRAFANA_MAX_WINDOWS and reports the covered part', 
   assert.equal(out.data.result[0].values.length, 3);
   assert.equal(out.partial.done, 3);
   assert.equal(out.partial.total, 12);
-  assert.match(out.partial.why, /GRAFANA_MAX_WINDOWS/);
+  assert.equal(out.partial.why, '3-window limit');
   assert.equal(out.partial.to, end);
   assert.equal(out.partial.from, end - 3n * 12n * HOUR_NS); // the newest windows going backward
+});
+
+test('fractional maxWindows below 1 clamps to 1 window instead of 0', async () => {
+  process.env.GRAFANA_MAX_WINDOWS = '0.5';
+  const { start, end } = range(3);
+  const out = await lokiRange(ds, { query: '{app="a"}', start, end, limit: 100, direction: 'backward' });
+  assert.equal(out.partial.done, 1);
+  assert.equal(out.partial.why, '1-window limit');
 });
 
 test('forward walks cover the oldest windows', async () => {
@@ -104,20 +112,22 @@ test('the per-call deadline cuts a long walk and returns what was collected', as
     const { start, end } = range(6);
     const out = await lokiRange(ds, { query: '{app="a"}', start, end, limit: 100, direction: 'backward' });
     assert.ok(out.partial.done >= 1 && out.partial.done < 12);
-    assert.match(out.partial.why, /GRAFANA_CALL_TIMEOUT_MS/);
+    assert.match(out.partial.why, /exceeded the 0\.9s deadline/);
     assert.equal(out.data.result[0].values.length, out.partial.done);
   } finally {
     slowMs = 0;
   }
 });
 
-test('label values are unioned across windows with the same cap', async () => {
+test('label values walk newest windows first and union across windows with the same cap', async () => {
   process.env.GRAFANA_CALL_TIMEOUT_MS = '60000';
   process.env.GRAFANA_MAX_WINDOWS = '2';
   const { start, end } = range(3);
   const out = await lokiLabels(ds, 'labels', { start, end });
   assert.equal(out.data.length, 2);
   assert.equal(out.partial.done, 2);
+  assert.equal(out.partial.to, end);
+  assert.equal(out.partial.from, end - 2n * 12n * HOUR_NS);
 });
 
 test('loki_query prints the partial notice through the MCP server', async () => {
@@ -125,7 +135,7 @@ test('loki_query prints the partial notice through the MCP server', async () => 
   try {
     const result = await client.callTool({ name: 'loki_query', arguments: { query: '{app="a"}', from: 'now-4d', to: 'now' } });
     assert.ok(!result.isError, text(result));
-    assert.match(text(result), /PARTIAL RESULT: stopped after 2 of \d+ windows \(the 2-window cap \(GRAFANA_MAX_WINDOWS\)\)/);
+    assert.match(text(result), /PARTIAL RESULT: stopped after 2 of \d+ windows \(2-window limit\)/);
   } finally {
     await client.close();
   }

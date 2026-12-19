@@ -84,7 +84,7 @@ function series(type, result) {
   return out;
 }
 
-// Appended when a split multi-day range stopped early (see GRAFANA_MAX_WINDOWS and GRAFANA_CALL_TIMEOUT_MS).
+// Appended when a split multi-day range stopped early at the window cap or call deadline.
 function partialNotice({ why, done, total, from, to }) {
   return `PARTIAL RESULT: stopped after ${done} of ${total} windows (${why}). Covers ${stamp(nsToMs(from))} → ${stamp(nsToMs(to))} ${TZ}. Narrow the time range to see the rest.`;
 }

@@ -8,9 +8,6 @@ MCP server that lets an agent read Grafana Loki logs with free LogQL queries, us
 |----------|----------|---------|
 | `GRAFANA_URL` | yes | Grafana address as opened in the browser, including any sub-path, e.g. `https://grafana.example.com` |
 | `LOKI_DATASOURCE` | no | Name or uid of the Loki datasource used when a tool call does not pass `datasource`. Without it, the only Loki datasource, or the one marked default in Grafana. |
-| `GRAFANA_TIMEOUT_MS` | no | Time limit of one HTTP request to Grafana, body included. Default `60000`. |
-| `GRAFANA_CALL_TIMEOUT_MS` | no | Time limit of one tool call, all its requests together (including a range split into windows). Default `120000`. |
-| `GRAFANA_MAX_WINDOWS` | no | Most 12h-or-shorter sub-windows a split multi-day range may query. Default `24`. |
 
 Requires Node.js 22.13 or later (built-in `node:sqlite`).
 
@@ -90,7 +87,7 @@ Deleting the folder is harmless: the cookies are read again from the browser.
 
 ## Limits
 
-- Requests that Grafana does not answer in time are aborted with an error, so a hung request cannot block the following calls. A multi-day range split into windows stops at `GRAFANA_MAX_WINDOWS` windows or at the call deadline and returns what it collected, ending with a `PARTIAL RESULT` notice that says which range it covers.
+- Requests that Grafana does not answer within 60s (or tool calls exceeding 120s) are aborted with an error, so a hung request cannot block later calls. Multi-day ranges split into sub-windows stop at 24 windows or at the call deadline and return what was collected, ending with a `PARTIAL RESULT` notice stating the covered range.
 - Queries go through Grafana's datasource proxy (`/api/datasources/proxy/uid/<uid>/loki/api/v1/...`), so they get the permissions and server limits of the signed-in user.
 - Up to 5000 log lines per call; page with the `to` (or `from`) given in the footer. Loki's `end` is exclusive, so going backward the footer gives the last timestamp plus 1 ns: lines that share the boundary timestamp are then repeated instead of skipped.
 - `extract` is applied to the first 100000 characters of each line.

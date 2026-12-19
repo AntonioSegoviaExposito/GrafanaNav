@@ -38,25 +38,23 @@ async function refreshSession() {
   await save('session.json', session);
 }
 
-// Time limits, in milliseconds or windows; each can be overridden with an environment variable.
 const envNumber = (name, fallback) => {
   const n = Number(process.env[name]);
   return Number.isFinite(n) && n > 0 ? n : fallback;
 };
-const requestTimeoutMs = () => envNumber('GRAFANA_TIMEOUT_MS', 60_000); // one HTTP request
-const callTimeoutMs = () => envNumber('GRAFANA_CALL_TIMEOUT_MS', 120_000); // one tool call, all its requests together
-const maxWindows = () => Math.floor(envNumber('GRAFANA_MAX_WINDOWS', 24)); // sub-windows of a split range
+const requestTimeoutMs = () => envNumber('GRAFANA_TIMEOUT_MS', 60_000);
+const callTimeoutMs = () => envNumber('GRAFANA_CALL_TIMEOUT_MS', 120_000);
+const maxWindows = () => Math.max(1, Math.floor(envNumber('GRAFANA_MAX_WINDOWS', 24)));
 
 class GrafanaTimeout extends Error {
   name = 'GrafanaTimeout';
 
   constructor(why) {
-    super(`${why}. Narrow the query or the time range, or raise the limit.`);
+    super(`${why}. Narrow the query or the time range.`);
     this.why = why;
   }
 }
 
-// Aborts one request after GRAFANA_TIMEOUT_MS or at the call deadline, whichever comes first; also while its body is read.
 function requestSignal(deadline) {
   const left = deadline - Date.now();
   if (left <= 0) throw timeoutError({ name: 'TimeoutError' }, deadline);
@@ -66,8 +64,8 @@ function requestSignal(deadline) {
 function timeoutError(err, deadline) {
   if (err?.name !== 'TimeoutError' && err?.name !== 'AbortError') return err;
   return deadline - Date.now() < 50
-    ? new GrafanaTimeout(`the call took longer than ${callTimeoutMs() / 1000}s (GRAFANA_CALL_TIMEOUT_MS)`)
-    : new GrafanaTimeout(`Grafana did not answer within ${requestTimeoutMs() / 1000}s (GRAFANA_TIMEOUT_MS)`);
+    ? new GrafanaTimeout(`the call exceeded the ${callTimeoutMs() / 1000}s deadline`)
+    : new GrafanaTimeout(`Grafana did not answer within ${requestTimeoutMs() / 1000}s`);
 }
 
 function errorText(body) {
@@ -259,15 +257,13 @@ function mergeMatrix(target, incoming) {
   }
 }
 
-// Walking sub-windows stops at GRAFANA_MAX_WINDOWS windows or at the call deadline. `partial` then says why and what
-// range was covered (the newest windows going backward, the oldest going forward).
 function partialInfo(why, done, total, forward, start, end, cursor) {
   return { why, done, total, from: forward ? start : cursor, to: forward ? cursor : end };
 }
 
 function windowsLeft(done, deadline) {
-  if (done >= maxWindows()) return `the ${maxWindows()}-window cap (GRAFANA_MAX_WINDOWS)`;
-  if (Date.now() >= deadline) return `the ${callTimeoutMs() / 1000}s call deadline (GRAFANA_CALL_TIMEOUT_MS)`;
+  if (done >= maxWindows()) return `${maxWindows()}-window limit`;
+  if (Date.now() >= deadline) return `the call exceeded the ${callTimeoutMs() / 1000}s deadline`;
   return null;
 }
 
@@ -338,24 +334,24 @@ export async function lokiLabels(ds, endpoint, { start, end, query }) {
     const seen = new Set();
     let done = 0;
     let partial;
-    for (let cursor = start; cursor < end;) {
+    for (let cursor = end; cursor > start;) {
       const why = windowsLeft(done, deadline);
       if (why) {
-        partial = partialInfo(why, done, total, true, start, end, cursor);
+        partial = partialInfo(why, done, total, false, start, end, cursor);
         break;
       }
-      const wEnd = cursor + win < end ? cursor + win : end;
+      const wStart = cursor - win > start ? cursor - win : start;
       let data;
       try {
-        ({ data = [] } = await loki(ds, endpoint, { start: cursor, end: wEnd, ...(query && { query }) }, deadline));
+        ({ data = [] } = await loki(ds, endpoint, { start: wStart, end: cursor, ...(query && { query }) }, deadline));
       } catch (e) {
         if (!(e instanceof GrafanaTimeout) || !done) throw e;
-        partial = partialInfo(e.why, done, total, true, start, end, cursor);
+        partial = partialInfo(e.why, done, total, false, start, end, cursor);
         break;
       }
       done++;
       for (const v of data) seen.add(v);
-      cursor = wEnd;
+      cursor = wStart;
     }
     return { data: Array.from(seen).sort(), ...(partial && { partial }) };
   }
