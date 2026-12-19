@@ -35,8 +35,10 @@ function compileExtract(pattern) {
 
 function formatLine(line, max, truncate, matcher) {
   if (!matcher) return cut(line, max, truncate);
-  const hits = Array.from((line.length > EXTRACT_MAX_INPUT ? line.slice(0, EXTRACT_MAX_INPUT) : line).matchAll(matcher), m => m[0]).filter(Boolean);
-  return hits.length ? cut(hits.join('  ⋯  '), max, truncate) : '(no `extract` match in line)';
+  const capped = line.length > EXTRACT_MAX_INPUT;
+  const hits = Array.from((capped ? line.slice(0, EXTRACT_MAX_INPUT) : line).matchAll(matcher), m => m[0]).filter(Boolean);
+  if (hits.length) return cut(hits.join('  ⋯  '), max, truncate);
+  return capped ? `(no \`extract\` match in first ${EXTRACT_MAX_INPUT} chars)` : '(no `extract` match in line)';
 }
 
 function stamp(ms) {

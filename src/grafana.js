@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'timers/promises';
 import { mkdir, readFile, rename, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import { BROWSERS, firefoxCookie } from './firefox.js';
+import { BROWSERS, firefoxCookie, pathMatches } from './firefox.js';
 
 export const BASE = (process.env.GRAFANA_URL ?? '').trim().replace(/\/+$/, '');
 const DEFAULT_DATASOURCE = process.env.LOKI_DATASOURCE?.trim();
@@ -62,11 +62,16 @@ function redirectInfo(res, url) {
   const shown = `${target.origin}${target.pathname}`;
   const base = new URL(BASE);
   if (target.hostname !== base.hostname) return { kind: 'login', target: shown };
-  if (target.origin !== base.origin || !/\/login\/?$/.test(target.pathname)) return { kind: 'address', target: shown };
+  const loginPath = `${base.pathname.replace(/\/+$/, '')}/login`;
+  if (target.origin !== base.origin || !pathMatches(loginPath, target.pathname)) return { kind: 'address', target: shown };
   return { kind: 'login', target: shown };
 }
 
-const FORBIDDEN_HINT = ' The signed-in user may lack permission on this datasource, or the browser session may belong to another Grafana user or organization than expected: check in Grafana, with the same browser, that this user can query it.';
+function forbiddenHint(path) {
+  return path.startsWith('/api/datasources/')
+    ? ' The signed-in user may lack permission on this datasource, or the browser session may belong to another user or organization.'
+    : ' The signed-in user may lack permission in Grafana, or a proxy/WAF blocked the request.';
+}
 
 const RETRY_DELAYS_MS = [500, 1200];
 let queue = Promise.resolve();
@@ -109,7 +114,7 @@ async function grafanaRequest(path, params) {
       continue;
     }
     const body = await res.text();
-    if (!res.ok) throw new Error(`HTTP ${res.status}: ${errorText(body)}${res.status === 403 ? `.${FORBIDDEN_HINT}` : ''}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${errorText(body)}${res.status === 403 ? `.${forbiddenHint(path)}` : ''}`);
     try {
       return JSON.parse(body);
     } catch {

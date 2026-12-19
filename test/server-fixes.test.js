@@ -52,8 +52,11 @@ test('paging forward starts at the edge itself', async () => {
   assert.ok(out.includes(`from="${T0 + 2_000_000n}"`), out);
 });
 
-test('extract only looks at the first 100000 characters of a line', async () => {
+test('extract only looks at the first 100000 characters of a line and says when a cap hid matches', async () => {
   const out = text(await client.callTool({ name: 'loki_query', arguments: { query: '{huge="1"}', extract: 'needle' } }));
   const line = out.split('\n').find(l => l.includes('needle'));
   assert.equal((line.match(/needle/g) ?? []).length, 1); // the match at the start, not the one past the cap
+
+  const miss = text(await client.callTool({ name: 'loki_query', arguments: { query: '{huge="1"}', extract: 'xneedle' } }));
+  assert.ok(miss.includes('(no `extract` match in first 100000 chars)'), miss);
 });

@@ -33,6 +33,10 @@ function handler(req, res, url) {
     res.writeHead(302, { location: '/login?redirectTo=%2Fsecret' });
     return res.end();
   }
+  if (pathname === '/redirect-oauth') {
+    res.writeHead(302, { location: '/login/generic_oauth?state=secret' });
+    return res.end();
+  }
   if (pathname === '/redirect-https') {
     res.writeHead(301, { location: `https://127.0.0.1:${grafana.url.split(':').at(-1)}/redirect-https` });
     return res.end();
@@ -41,7 +45,7 @@ function handler(req, res, url) {
     res.writeHead(302, { location: 'https://sso.example.com/auth?token=secret' });
     return res.end();
   }
-  if (pathname === '/forbidden') return json(res, { message: 'Forbidden' }, 403);
+  if (pathname === '/forbidden' || pathname === '/api/datasources/proxy/uid/loki1/forbidden') return json(res, { message: 'Forbidden' }, 403);
   if (pathname.endsWith(QUERY_RANGE)) {
     const start = BigInt(url.searchParams.get('start'));
     const end = BigInt(url.searchParams.get('end'));
@@ -124,6 +128,17 @@ test('a redirect to Grafana\'s login page is a rejected session, without query s
   assert.equal(count() - before, 2); // one retry with a fresh cookie
 });
 
+test('a redirect to an OAuth login sub-path (/login/generic_oauth) is treated as login, not wrong address', async () => {
+  const count = () => grafana.requests.filter(r => r.path === '/redirect-oauth').length;
+  const before = count();
+  await assert.rejects(grafanaCall('/redirect-oauth'), (err) => {
+    assert.match(err.message, /rejected the browser session \(HTTP 302, redirected to http:\/\/127\.0\.0\.1:\d+\/login\/generic_oauth\)/);
+    assert.doesNotMatch(err.message, /state|secret|wrong address/);
+    return true;
+  });
+  assert.equal(count() - before, 2);
+});
+
 test('a redirect to https on the same host points at GRAFANA_URL and does not retry', async () => {
   await assert.rejects(grafanaCall('/redirect-https'), /redirected \/redirect-https to https:\/\/127\.0\.0\.1:\d+\/redirect-https \(HTTP 301\): GRAFANA_URL probably points to the wrong address/);
   assert.equal(grafana.requests.filter(r => r.path === '/redirect-https').length, 1);
@@ -137,6 +152,7 @@ test('a redirect to another host is a sign-in provider: session error naming the
   });
 });
 
-test('a 403 that survives the retries explains the likely permission problem', async () => {
-  await assert.rejects(grafanaCall('/forbidden'), /^Error: HTTP 403: Forbidden\. The signed-in user may lack permission on this datasource/);
+test('a 403 that survives the retries scopes the permission hint to datasource vs Grafana', async () => {
+  await assert.rejects(grafanaCall('/api/datasources/proxy/uid/loki1/forbidden'), /^Error: HTTP 403: Forbidden\. The signed-in user may lack permission on this datasource/);
+  await assert.rejects(grafanaCall('/forbidden'), /^Error: HTTP 403: Forbidden\. The signed-in user may lack permission in Grafana/);
 });
