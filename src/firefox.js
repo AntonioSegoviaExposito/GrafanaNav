@@ -5,6 +5,13 @@ import { join } from 'path';
 
 export const BROWSERS = 'Firefox, Zen, LibreWolf, Waterfox or Floorp';
 
+// A cookie path applies to the request path when it is equal or a prefix ending at a segment boundary:
+// /grafana covers /grafana/api but not /grafana-old.
+export function pathMatches(cookiePath, requestPath) {
+  if (!requestPath.startsWith(cookiePath)) return false;
+  return cookiePath.endsWith('/') || requestPath.length === cookiePath.length || requestPath[cookiePath.length] === '/';
+}
+
 // Folders holding the profiles of Firefox and its forks; every subfolder with a cookies.sqlite is a profile.
 function profileRoots() {
   const home = homedir();
@@ -42,7 +49,7 @@ async function readCookies(profile, hosts) {
     await copyFile(join(profile, 'cookies.sqlite-wal'), join(tmp, 'cookies.sqlite-wal')).catch(() => {});
     const db = new DatabaseSync(join(tmp, 'cookies.sqlite'));
     try {
-      return db.prepare(`SELECT name, value, path, expiry, lastAccessed FROM moz_cookies WHERE host IN (${hosts.map(() => '?').join(', ')})`).all(...hosts);
+      return db.prepare(`SELECT name, value, path, expiry, lastAccessed, isSecure FROM moz_cookies WHERE host IN (${hosts.map(() => '?').join(', ')})`).all(...hosts);
     } finally {
       db.close();
     }
@@ -52,10 +59,11 @@ async function readCookies(profile, hosts) {
 }
 
 // Cookie header for `baseUrl` from the profile that used it most recently. Only cookies set for the Grafana host
-// itself: cookies of parent domains belong to other sites and are left out. Containers count as the same profile;
-// for each cookie name the most recently used value wins.
+// itself: cookies of parent domains belong to other sites and are left out. Secure cookies are used only for https
+// and only those whose path covers the Grafana path. Containers count as the same profile; for each cookie name the
+// most recently used value wins.
 export async function firefoxCookie(baseUrl) {
-  const { hostname, pathname } = new URL(baseUrl);
+  const { hostname, pathname, protocol } = new URL(baseUrl);
   const path = pathname.endsWith('/') ? pathname : `${pathname}/`;
   const hosts = [hostname, `.${hostname}`];
   const now = Date.now();
@@ -66,7 +74,7 @@ export async function firefoxCookie(baseUrl) {
   let best;
   for (const profile of found) {
     const rows = (await readCookies(profile, hosts).catch(() => []))
-      .filter(r => (r.expiry > 1e12 ? r.expiry : r.expiry * 1000) > now && path.startsWith(r.path));
+      .filter(r => (r.expiry > 1e12 ? r.expiry : r.expiry * 1000) > now && pathMatches(r.path, path) && (!r.isSecure || protocol === 'https:'));
     const lastUsed = Math.max(...rows.map(r => r.lastAccessed));
     if (rows.length && (!best || lastUsed > best.lastUsed)) best = { profile, rows, lastUsed };
   }

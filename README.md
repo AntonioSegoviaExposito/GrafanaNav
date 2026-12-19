@@ -44,7 +44,9 @@ Clients using the `mcpServers` format (Claude Desktop, Cursor, …):
 
 There is no token to configure. Sign in to Grafana once in Firefox or a Firefox-based browser (Zen, LibreWolf, Waterfox, Floorp), as usual. The server reads the cookies of the Grafana host from the profile that used them most recently, copying `cookies.sqlite` and its `-wal` file so the browser can stay open. Cookies of parent domains are left out.
 
-The cookie is cached and reused until Grafana rejects it; then it is read again from the browser. If Grafana still rejects it, the tool asks the user to sign in again in the browser.
+The cookie is cached and reused until Grafana rejects it; then it is read again from the browser. If Grafana still rejects it, the tool asks the user to sign in again in the browser. Cookies marked Secure are only used when `GRAFANA_URL` is `https://`, and only cookies whose path covers the sub-path of `GRAFANA_URL` are sent.
+
+Misconfigurations get a specific message instead of a generic failure: a redirect to the sign-in page or to a sign-in provider (session missing or expired), a redirect to the same host with another scheme or path (wrong `GRAFANA_URL`, e.g. `http` instead of `https` or a missing sub-path), a 200 response that is not JSON (a sign-in page), and a 403 (the signed-in user may lack permission on the datasource).
 
 ## Tools
 
@@ -69,7 +71,7 @@ s2: {level="info", pod="api-7b9c-k8"}
 2026-10-08 12:06:21.058  s2  {"level":"info","msg":"request done","route":"/cart","duration_ms":8}
 2026-10-08 12:06:21.052  s1  {"level":"error","msg":"upstream timeout","route":"/cart","duration_ms":3002}
 
-Limit of 4 lines reached. Next page: same query with to="1791453981052000000" (the boundary line may repeat), or narrow the query.
+Limit of 4 lines reached. Next page: same query with to="1791453981052000001" (lines with the boundary timestamp may repeat), or narrow the query.
 ```
 
 Errors start with `ERR` and carry the next step: Loki's own message (syntax errors with line and column, missing matchers, too much data), the available datasources, or the accepted time formats.
@@ -86,5 +88,6 @@ Deleting the folder is harmless: the cookies are read again from the browser.
 ## Limits
 
 - Queries go through Grafana's datasource proxy (`/api/datasources/proxy/uid/<uid>/loki/api/v1/...`), so they get the permissions and server limits of the signed-in user.
-- Up to 5000 log lines per call; page with the `to` (or `from`) given in the footer.
+- Up to 5000 log lines per call; page with the `to` (or `from`) given in the footer. Loki's `end` is exclusive, so going backward the footer gives the last timestamp plus 1 ns: lines that share the boundary timestamp are then repeated instead of skipped.
+- `extract` is applied to the first 100000 characters of each line.
 - `loki_labels` lists up to 500 names or values per call.
