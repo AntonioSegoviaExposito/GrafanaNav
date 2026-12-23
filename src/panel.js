@@ -1,0 +1,101 @@
+import { dashboardIndex, expandPanel, openDashboard, panelTitle } from './dashboard.js';
+import { loki, lokiRange } from './loki.js';
+import { promQuery } from './prometheus.js';
+import { queryText } from './results.js';
+import { timeRange, toNs, stepMs, nsToMs } from './time.js';
+import { resolveTarget } from './variables.js';
+
+function panelRange(ctx, panel, args) {
+  const from = args.from ?? panel.time?.from ?? ctx.from;
+  const to = args.to ?? panel.time?.to ?? ctx.to;
+  let { start, end } = timeRange(from, to, ctx.now);
+  if (panel.timeFrom && !args.from && String(from).startsWith('now')) {
+    const relative = panel.timeFrom.startsWith('now') ? panel.timeFrom : `now-${panel.timeFrom}`;
+    start = toNs(relative, { now: nsToMs(end) });
+  }
+  if (panel.timeShift && !(args.from && args.to)) {
+    const ms = stepMs(panel.timeShift);
+    if (!ms) throw new Error(`Unsupported time shift: ${panel.timeShift}`);
+    const shift = BigInt(ms) * 1_000_000n;
+    start -= shift;
+    end -= shift;
+  }
+  if (start >= end) throw new Error('Invalid panel time range.');
+  return { start, end };
+}
+
+function metadata(panel) {
+  const fields = panel.fieldConfig?.defaults;
+  const thresholds = fields?.thresholds;
+  const steps = thresholds?.steps?.filter(s => s.value != null).map(s => `${s.value} (${s.color})`);
+  const transforms = panel.transformations?.filter(t => !t.disabled).map(t => t.id);
+  const reducers = panel.options?.reduceOptions?.calcs;
+  return [
+    panelTitle(panel),
+    panel.description,
+    fields?.unit && `Unit: ${fields.unit}`,
+    steps?.length && `Thresholds (${thresholds.mode}): ${steps.join(', ')}`,
+    reducers?.length && `Display calculation: ${reducers.join(', ')}`,
+    transforms?.length && `Grafana transformations not applied: ${transforms.join(', ')}`,
+    panel.conditional && 'Conditional visibility not evaluated.',
+  ].filter(Boolean);
+}
+
+async function runTarget(ctx, panel, target, args) {
+  const range = panelRange(ctx, panel, args);
+  const { ds, query, instant, step, legend } = await resolveTarget(ctx, panel, target, range, args.step);
+  const opts = { ...range, step: instant ? undefined : step, instant, query, output: args.output };
+  const logOptions = { limit: 100, direction: 'backward', maxLineLength: 1000 };
+  // Reused dashboard panels must see the same samples even while logs are arriving.
+  const key = JSON.stringify([ds.uid, query, instant, step, String(range.start), String(range.end)]);
+  let response = ctx.results.get(key);
+  if (!response) {
+    if (ds.type === 'prometheus') {
+      response = await promQuery(ds, opts, ctx.deadline);
+    } else if (instant) {
+      response = await loki(ds, 'query', { query, time: range.end }, ctx.deadline);
+    } else {
+      response = await lokiRange(ds, { ...opts, ...logOptions }, ctx.deadline);
+    }
+    ctx.results.set(key, response);
+  }
+  return [
+    `${ds.type} query: ${query}`,
+    legend && legend !== '__auto' && `Legend: ${legend}`,
+    queryText(response, ds, opts, logOptions),
+  ].filter(Boolean).join('\n');
+}
+
+// The Dashboard datasource reuses another panel's queries, including its variable scope.
+async function readPanel(ctx, original, args, path = []) {
+  if (path.includes(original.id)) throw new Error('Circular dashboard panel reference.');
+  const panel = await expandPanel(ctx, original);
+  const lines = metadata(panel);
+  const targets = (panel.targets ?? []).filter(t => !t.hide && (!args.refId || t.refId === args.refId));
+  if (!targets.length && args.refId) throw new Error(`No visible query with refId "${args.refId}".`);
+  if (!targets.length) lines.push('No visible queries.');
+  for (const target of targets) {
+    const ref = target.refId || '?';
+    try {
+      if (Date.now() >= ctx.deadline) throw new Error('Call deadline reached.');
+      const ds = target.datasource ?? panel.datasource;
+      if (ds?.uid === '-- Dashboard --' || ds === '-- Dashboard --') {
+        const source = ctx.panels.find(p => String(p.id) === String(target.panelId));
+        if (!source) throw new Error(`Referenced panel #${target.panelId} not found.`);
+        lines.push(`${ref} uses data from ${await readPanel(ctx, source, { ...args, refId: undefined }, [...path, panel.id])}`);
+      } else {
+        lines.push(`${ref}  ${await runTarget(ctx, panel, target, args)}`);
+      }
+    } catch (err) {
+      lines.push(`${ref}  ERR ${err.message}`);
+    }
+  }
+  return lines.join('\n');
+}
+
+export async function queryPanel(args) {
+  const ctx = await openDashboard(args);
+  if (!ctx.panel) return dashboardIndex(ctx);
+  const header = `${ctx.title}  ·  raw query results before display calculations`;
+  return `${header}\n\n${await readPanel(ctx, ctx.panel, args)}`;
+}

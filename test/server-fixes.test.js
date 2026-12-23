@@ -32,14 +32,27 @@ after(async () => {
   sandbox.cleanup();
 });
 
-test('the three tools declare themselves read-only and open-world', async () => {
+test('the eight tools declare themselves read-only and open-world', async () => {
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 3);
+  assert.deepEqual(tools.map(t => t.name).sort(), ['grafana_dashboards', 'grafana_panel', 'loki_datasources', 'loki_labels', 'loki_query', 'prom_datasources', 'prom_labels', 'prom_query']);
   for (const t of tools) assert.deepEqual({ r: t.annotations?.readOnlyHint, o: t.annotations?.openWorldHint }, { r: true, o: true }, t.name);
 });
 
 test('the server version comes from package.json', () => {
   assert.equal(client.getServerVersion().version, pkg.version);
+});
+
+test('a Loki-only installation keeps its default and does not send PromQL to Loki', async () => {
+  const before = grafana.requests.length;
+  const result = await client.callTool({ name: 'prom_query', arguments: { query: 'up' } });
+  assert.equal(result.isError, true);
+  assert.match(text(result), /no Prometheus datasource/);
+  assert.ok(grafana.requests.slice(before).every(r => r.path === '/api/frontend/settings'));
+  const args = { query: '{app="api"}', from: '1760000000', to: '1760000600' };
+  const run = async options => text(await client.callTool({ name: 'loki_query', arguments: { ...args, ...options } }));
+  const logs = await run({});
+  assert.match(logs, /STREAMS.*Loki/);
+  assert.equal(await run({ output: 'summary' }), logs);
 });
 
 test('paging backward uses edge + 1 ns because Loki\'s end is exclusive', async () => {

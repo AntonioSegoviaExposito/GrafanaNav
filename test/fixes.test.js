@@ -63,7 +63,8 @@ before(async () => {
   setCookies(sandbox.root, [{ value: 'good' }]);
   grafana = await startGrafana(handler);
   process.env.GRAFANA_URL = grafana.url;
-  ({ grafana: grafanaCall, lokiRange } = await import('../src/grafana.js'));
+  ({ grafana: grafanaCall } = await import('../src/grafana.js'));
+  ({ lokiRange } = await import('../src/loki.js'));
   await grafanaCall('/ok'); // the session is now cached, as after any earlier call
 });
 

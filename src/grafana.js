@@ -3,13 +3,13 @@ import { setTimeout as delay } from 'timers/promises';
 import { mkdir, readFile, rename, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
+import { toNs } from './time.js';
 import { BROWSERS, firefoxCookie, pathMatches } from './firefox.js';
 
 export const BASE = (process.env.GRAFANA_URL ?? '').trim().replace(/\/+$/, '');
-const DEFAULT_DATASOURCE = process.env.LOKI_DATASOURCE?.trim();
 const DATASOURCES_TTL = 60 * 60_000;
 
-// One cache folder per Grafana URL: browser session and Loki datasources.
+// One cache folder per Grafana URL: browser session and datasources.
 export const CACHE = join(tmpdir(), 'grafana-nav', createHash('sha256').update(BASE).digest('hex').slice(0, 12));
 
 async function load(name, fallback) {
@@ -38,15 +38,14 @@ async function refreshSession() {
   await save('session.json', session);
 }
 
-const envNumber = (name, fallback) => {
+export const envNumber = (name, fallback) => {
   const n = Number(process.env[name]);
   return Number.isFinite(n) && n > 0 ? n : fallback;
 };
 const requestTimeoutMs = () => envNumber('GRAFANA_TIMEOUT_MS', 60_000);
-const callTimeoutMs = () => envNumber('GRAFANA_CALL_TIMEOUT_MS', 120_000);
-const maxWindows = () => Math.max(1, Math.floor(envNumber('GRAFANA_MAX_WINDOWS', 24)));
+export const callTimeoutMs = () => envNumber('GRAFANA_CALL_TIMEOUT_MS', 120_000);
 
-class GrafanaTimeout extends Error {
+export class GrafanaTimeout extends Error {
   name = 'GrafanaTimeout';
 
   constructor(why) {
@@ -163,245 +162,70 @@ async function grafanaRequest(path, params, deadline) {
   }
 }
 
-// ---- Loki datasources, read from the settings Grafana gives its own frontend (visible to any signed-in user).
+// The frontend catalog is shared. Defaults are resolved only among sources of the requested type.
+export const LOKI = { type: 'loki', name: 'Loki', prefix: 'loki', env: 'LOKI_DATASOURCE' };
+export const PROM = { type: 'prometheus', name: 'Prometheus', prefix: 'prom', env: 'PROM_DATASOURCE' };
 
-async function datasources(refresh = false) {
-  const cached = await load('datasources.json', null);
-  if (!refresh && cached && Date.now() - cached.savedAt < DATASOURCES_TTL) return cached.list;
-  const { datasources: all } = await grafana('/api/frontend/settings');
-  const list = Object.values(all ?? {})
-    .filter(d => d.type === 'loki')
-    .map(d => ({ name: d.name, uid: d.uid, isDefault: Boolean(d.isDefault) }))
+// Older clients read datasources.json as Loki-only, so keep their cache separate.
+const CATALOG = 'datasources-v2.json';
+
+export async function frontendSettings(deadline) {
+  const { datasources, defaultDatasource, namespace } = await grafana('/api/frontend/settings', undefined, deadline);
+  const list = Object.values(datasources ?? {})
+    .filter(d => d.uid && (d.type === LOKI.type || d.type === PROM.type))
+    .map(({ type, name, uid, isDefault, jsonData }) => ({ type, name, uid, isDefault: Boolean(isDefault), timeInterval: jsonData?.timeInterval }))
     .sort((a, b) => a.name.localeCompare(b.name));
-  await save('datasources.json', { savedAt: Date.now(), list });
+  return { list, defaultDatasource, namespace };
+}
+
+async function fetchCatalog() {
+  const { list } = await frontendSettings();
+  await save(CATALOG, { savedAt: Date.now(), list });
   return list;
 }
 
-const names = (list) => list.map(d => `${d.name} (uid ${d.uid})`).join(', ');
-
-// The datasource `wanted` (name or uid); without it LOKI_DATASOURCE, else the only or the default Loki datasource.
-export async function datasource(wanted = DEFAULT_DATASOURCE) {
-  let list = await datasources();
-  const match = () => list.find(d => d.uid === wanted || d.name.toLowerCase() === wanted.toLowerCase());
-  if (wanted && !match()) list = await datasources(true);
-  if (!list.length) throw new Error('this Grafana has no Loki datasource the signed-in user can read.');
-  if (wanted) {
-    const hit = match();
-    if (hit) return hit;
-    throw new Error(`no Loki datasource "${wanted}". Available: ${names(list)}`);
+let loading;
+async function catalog(refresh = false) {
+  if (!refresh) {
+    const cached = await load(CATALOG, null);
+    if (cached && Date.now() - cached.savedAt < DATASOURCES_TTL) return cached.list;
   }
-  const pick = list.length === 1 ? list[0] : list.find(d => d.isDefault);
-  if (pick) return pick;
-  throw new Error(`several Loki datasources and none is the default: pass \`datasource\` (name or uid) or start the server with LOKI_DATASOURCE. Available: ${names(list)}`);
+  loading ??= fetchCatalog().finally(() => { loading = undefined; });
+  return loading;
 }
 
-export async function listDatasources() {
-  const list = await datasources(true);
-  const used = await datasource().catch(() => null);
-  return list.map(d => ({ ...d, used: d.uid === used?.uid }));
+function pick(list, wanted) {
+  if (!wanted) return list.length === 1 ? list[0] : list.find(d => d.isDefault);
+  return list.find(d => d.uid === wanted) ?? list.find(d => d.name.toLowerCase() === wanted.toLowerCase());
 }
 
-// Loki HTTP API through Grafana's datasource proxy.
-export function loki(ds, endpoint, params, deadline) {
-  return grafana(`/api/datasources/proxy/uid/${encodeURIComponent(ds.uid)}/loki/api/v1/${endpoint}`, params, deadline);
+export async function listDatasources(source) {
+  const list = (await catalog(true)).filter(d => d.type === source.type);
+  const used = pick(list, process.env[source.env]?.trim());
+  return list.map(d => ({ ...d, used: d === used }));
 }
 
-const CHUNK_NS = 12n * 3600n * 1_000_000_000n;
-const RANGE_TOO_LONG_RE = /max_query_length|query_range.*exceed|time range exceeds|exceeds the maximum|too long.*range/i;
-
-function parseDurationNs(raw) {
-  let total = 0;
-  for (const [, n, u] of raw.matchAll(/(\d+(?:\.\d+)?)(ns|us|µs|ms|s|m|h|d|w)/g)) {
-    const mult = { ns: 1e-6, us: 1e-3, µs: 1e-3, ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 }[u];
-    total += Number(n) * mult;
-  }
-  return total > 0 ? BigInt(Math.floor(total * 0.9)) * 1_000_000n : CHUNK_NS;
-}
-
-// Loki says "... exceeds the limit (query length: 721h0m0s, limit: 720h0m0s)": the window to use is the `limit:`
-// duration, not the length of the rejected query. Other wordings fall back to the first duration after a keyword.
-function chunkSizeNs(err) {
-  const duration = '((?:\\d+(?:\\.\\d+)?(?:ns|us|µs|ms|s|m|h|d|w))+)';
-  const hint = new RegExp(`\\blimit:\\s*${duration}`, 'i').exec(err.message)
-    ?? new RegExp(`(?:limit|max(?:imum)?|exceeds)[^0-9]*${duration}`, 'i').exec(err.message);
-  const hinted = hint ? parseDurationNs(hint[1]) : CHUNK_NS;
-  return hinted > 0n && hinted < CHUNK_NS ? hinted : CHUNK_NS;
-}
-
-function mergeStreams(target, incoming) {
-  for (const s of incoming) {
-    const key = JSON.stringify(Object.entries(s.stream).sort(([a], [b]) => a.localeCompare(b)));
-    let bucket = target.get(key);
-    if (!bucket) target.set(key, (bucket = { stream: s.stream, values: [], seen: new Set() }));
-    for (const entry of s.values) {
-      const id = `${entry[0]}\0${entry[1]}`;
-      if (!bucket.seen.has(id)) {
-        bucket.seen.add(id);
-        bucket.values.push(entry);
-      }
-    }
-  }
-}
-
-function mergeMatrix(target, incoming) {
-  for (const s of incoming) {
-    const key = JSON.stringify(Object.entries(s.metric).sort(([a], [b]) => a.localeCompare(b)));
-    let bucket = target.get(key);
-    if (!bucket) target.set(key, (bucket = { metric: s.metric, values: [], seen: new Set() }));
-    for (const pt of s.values ?? []) {
-      if (!bucket.seen.has(pt[0])) {
-        bucket.seen.add(pt[0]);
-        bucket.values.push(pt);
-      }
-    }
-  }
-}
-
-function partialInfo(why, done, total, forward, start, end, cursor) {
-  return { why, done, total, from: forward ? start : cursor, to: forward ? cursor : end };
-}
-
-function windowsLeft(done, deadline) {
-  if (done >= maxWindows()) return `${maxWindows()}-window limit`;
-  if (Date.now() >= deadline) return `the call exceeded the ${callTimeoutMs() / 1000}s deadline`;
-  return null;
-}
-
-// Runs query_range; if Loki rejects a multi-day span (max_query_length), transparently walks sub-windows.
-export async function lokiRange(ds, { query, start, end, limit, direction, step }) {
-  const deadline = Date.now() + callTimeoutMs();
-  try {
-    return await loki(ds, 'query_range', { query, start, end, limit, direction, ...(step && { step }) }, deadline);
-  } catch (err) {
-    if (end - start <= 3600_000_000_000n || !RANGE_TOO_LONG_RE.test(err.message)) throw err;
-    const win = chunkSizeNs(err);
-    const total = Number((end - start + win - 1n) / win);
-    const forward = direction === 'forward';
-    const buckets = new Map();
-    let resultType = 'streams';
-    let collected = 0;
-    let done = 0;
-    let partial;
-    let cursor = forward ? start : end;
-
-    while (forward ? cursor < end : cursor > start) {
-      const why = windowsLeft(done, deadline);
-      if (why) {
-        partial = partialInfo(why, done, total, forward, start, end, cursor);
-        break;
-      }
-      const wStart = forward ? cursor : (cursor - win > start ? cursor - win : start);
-      const wEnd = forward ? (cursor + win < end ? cursor + win : end) : cursor;
-      const rem = resultType === 'streams' ? limit - collected : limit;
-      let data;
-      try {
-        ({ data } = await loki(ds, 'query_range', { query, start: wStart, end: wEnd, limit: rem, direction, ...(step && { step }) }, deadline));
-      } catch (e) {
-        if (!(e instanceof GrafanaTimeout) || !done) throw e;
-        partial = partialInfo(e.why, done, total, forward, start, end, cursor);
-        break;
-      }
-      done++;
-      resultType = data.resultType;
-      if (resultType === 'streams') {
-        mergeStreams(buckets, data.result);
-        collected = Array.from(buckets.values()).reduce((sum, b) => sum + b.values.length, 0);
-        if (collected >= limit) break;
-      } else if (resultType === 'matrix') {
-        mergeMatrix(buckets, data.result);
-      } else {
-        return { data };
-      }
-      cursor = forward ? wEnd : wStart;
-    }
-    const result = Array.from(buckets.values(), ({ seen, ...rest }) => {
-      if (resultType === 'matrix') rest.values.sort((a, b) => a[0] - b[0]);
-      return rest;
-    });
-    return { data: { resultType, result }, ...(partial && { partial }) };
-  }
-}
-
-// Runs labels / label-values; if Loki rejects a multi-day span, unions values across sub-windows.
-export async function lokiLabels(ds, endpoint, { start, end, query }) {
-  const deadline = Date.now() + callTimeoutMs();
-  try {
-    return await loki(ds, endpoint, { start, end, ...(query && { query }) }, deadline);
-  } catch (err) {
-    if (end - start <= 3600_000_000_000n || !RANGE_TOO_LONG_RE.test(err.message)) throw err;
-    const win = chunkSizeNs(err);
-    const total = Number((end - start + win - 1n) / win);
-    const seen = new Set();
-    let done = 0;
-    let partial;
-    for (let cursor = end; cursor > start;) {
-      const why = windowsLeft(done, deadline);
-      if (why) {
-        partial = partialInfo(why, done, total, false, start, end, cursor);
-        break;
-      }
-      const wStart = cursor - win > start ? cursor - win : start;
-      let data;
-      try {
-        ({ data = [] } = await loki(ds, endpoint, { start: wStart, end: cursor, ...(query && { query }) }, deadline));
-      } catch (e) {
-        if (!(e instanceof GrafanaTimeout) || !done) throw e;
-        partial = partialInfo(e.why, done, total, false, start, end, cursor);
-        break;
-      }
-      done++;
-      for (const v of data) seen.add(v);
-      cursor = wStart;
-    }
-    return { data: Array.from(seen).sort(), ...(partial && { partial }) };
-  }
-}
-
-// ---- Time: now, now-<n><unit>, short dates (YYYY-MM-DD or DD/MM/YYYY), ISO dates and epoch s/ms/ns, as Loki nanoseconds.
-
-const UNIT_S = { s: 1, m: 60, h: 3600, d: 86400, w: 604800 };
-
-function localDateMs(y, m, d, endOfDay, h = 0, min = 0, s = 0, hasTime = false) {
-  const dt = endOfDay && !hasTime
-    ? new Date(y, m - 1, d, 23, 59, 59, 999)
-    : new Date(y, m - 1, d, h, min, s, 0);
-  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d ? dt.getTime() : NaN;
-}
-
-const BAD_TIME = (value) => new Error(`bad time "${value}": use now, now-15m (units s m h d w), a date such as 2026-02-11 or 11/02/2026, an ISO timestamp such as 2026-01-31T10:00:00Z (without zone = local time), or epoch seconds, milliseconds or nanoseconds.`);
-
-export function toNs(value, { endOfDay = false, now = Date.now() } = {}) {
-  const v = String(value).trim();
-  const rel = /^now(?:-(\d+)([smhdw]))?$/.exec(v);
-  if (rel) return BigInt(now - (rel[1] ? Number(rel[1]) * UNIT_S[rel[2]] * 1000 : 0)) * 1_000_000n;
-  if (/^\d+$/.test(v)) {
-    if (v.length > 16) return BigInt(v);
-    return BigInt(v) * (v.length > 11 ? 1_000_000n : 1_000_000_000n);
-  }
-  const isoDay = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(v);
-  if (isoDay) {
-    const ms = localDateMs(Number(isoDay[1]), Number(isoDay[2]), Number(isoDay[3]), endOfDay);
-    if (Number.isNaN(ms)) throw BAD_TIME(value);
-    return BigInt(ms) * 1_000_000n;
-  }
-  const dmy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?$/.exec(v);
-  if (dmy) {
-    const ms = localDateMs(Number(dmy[3]), Number(dmy[2]), Number(dmy[1]), endOfDay, Number(dmy[4] ?? 0), Number(dmy[5] ?? 0), Number(dmy[6] ?? 0), Boolean(dmy[4]));
-    if (Number.isNaN(ms)) throw BAD_TIME(value);
-    return BigInt(ms) * 1_000_000n;
-  }
-  const ms = Date.parse(v);
-  if (Number.isNaN(ms)) throw BAD_TIME(value);
-  return BigInt(ms) * 1_000_000n;
+export async function datasource(source, name) {
+  const wanted = name?.trim() || process.env[source.env]?.trim();
+  const matches = d => d.type === source.type;
+  let list = (await catalog()).filter(matches);
+  if (wanted && !pick(list, wanted)) list = (await catalog(true)).filter(matches);
+  const hit = pick(list, wanted);
+  if (hit) return hit;
+  if (!list.length) throw new Error(`this Grafana has no ${source.name} datasource the signed-in user can read.`);
+  const names = list.map(d => `${d.name} (uid ${d.uid})`).join(', ');
+  if (wanted) throw new Error(`no ${source.name} datasource "${wanted}". Available: ${names}`);
+  throw new Error(`several ${source.name} datasources and none is the default: pass \`datasource\` (name or uid) or start the server with ${source.env}. Available: ${names}`);
 }
 
 // Grafana Explore link; relative times stay relative.
-export function exploreUrl(ds, expr, from, to) {
+export function exploreUrl(ds, expr, from, to, instant = false) {
   const range = (v, endOfDay) => (/^now/.test(String(v).trim()) ? String(v).trim() : String(toNs(v, { endOfDay }) / 1_000_000n));
+  const mode = ds.type === PROM.type ? { instant, range: !instant } : { queryType: 'range' };
   const panes = {
     a: {
       datasource: ds.uid,
-      queries: [{ refId: 'A', expr, queryType: 'range', datasource: { type: 'loki', uid: ds.uid }, editorMode: 'code' }],
+      queries: [{ refId: 'A', expr, ...mode, datasource: { type: ds.type, uid: ds.uid }, editorMode: 'code' }],
       range: { from: range(from, false), to: range(to, true) },
     },
   };

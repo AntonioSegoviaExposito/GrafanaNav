@@ -1,0 +1,189 @@
+import { BASE, callTimeoutMs, frontendSettings, grafana } from './grafana.js';
+
+// Parse links locally. Only fixed API routes under GRAFANA_URL may use the browser session.
+export function parseLink(raw, base = BASE) {
+  if (!base) throw new Error('Set GRAFANA_URL to the Grafana address you open in the browser.');
+  const root = new URL(base);
+  const url = new URL(raw.trim().replace(/\\([&_~])/g, '$1'));
+  const path = root.pathname.replace(/\/+$/, '') + '/';
+  if (url.origin !== root.origin || url.username || url.password || !url.pathname.startsWith(path)) {
+    throw new Error('This link is outside the configured GRAFANA_URL (including its sub-path).');
+  }
+  const route = url.pathname.slice(path.length);
+  const params = url.searchParams;
+  const vars = new Map();
+  for (const [key, value] of params) {
+    if (!key.startsWith('var-')) continue;
+    const name = key.slice(4);
+    if (!vars.has(name)) vars.set(name, []);
+    vars.get(name).push(value);
+  }
+  const link = {
+    vars, from: params.get('from'), to: params.get('to'), org: params.get('orgId'),
+    tab: params.get('dtab'), panel: params.get('viewPanel') || params.get('editPanel') || params.get('panelId'),
+  };
+  if (/^explore\/?$/.test(route)) {
+    const panes = params.get('panes');
+    const data = panes ? JSON.parse(panes) : { left: JSON.parse(params.get('left')) };
+    const panels = Object.entries(data).map(([id, pane]) => ({
+      id, title: `Explore ${id}`, type: 'explore', datasource: pane?.datasource, targets: pane?.queries, time: pane?.range,
+    }));
+    if (!panels.some(p => p.targets?.length)) throw new Error('Use a full Explore URL containing queries.');
+    return { ...link, explore: panels };
+  }
+  const match = /^d(?:-solo)?\/([\w-]+)(?:\/|$)/.exec(route);
+  if (!match) throw new Error('Pass a Grafana /d/, /d-solo/ or /explore link.');
+  if (route.startsWith('d-solo/') && !link.panel) throw new Error('Missing panelId in the solo panel URL.');
+  return { ...link, uid: match[1] };
+}
+
+// Convert the typed v2 representation to the same panel shape as classic dashboards and library elements.
+function panelV2(element) {
+  const p = element.spec;
+  const group = p.data?.spec;
+  const viz = p.vizConfig;
+  return {
+    ...p, ...group?.queryOptions, ...viz?.spec, type: viz?.group ?? element.kind,
+    transformations: group?.transformations?.map(t => ({ id: t.group ?? t.kind })),
+    targets: group?.queries?.map(({ spec: { refId, hidden, query } }) => ({
+      ...query.spec, refId, hide: hidden, datasource: { type: query.group, uid: query.datasource?.name },
+    })),
+  };
+}
+
+function layoutPanels(dash) {
+  const result = [];
+  function walk(node, context) {
+    const s = node?.spec;
+    if (!s) return;
+    for (const child of [...(s.tabs ?? []), ...(s.rows ?? [])]) {
+      const { title, layout, variables = [], conditionalRendering } = child.spec;
+      walk(layout, {
+        ...context, [s.tabs ? 'tab' : 'row']: title,
+        conditional: context.conditional || Boolean(conditionalRendering),
+        variables: [...context.variables, ...variables.map(v => v.spec)],
+      });
+    }
+    for (const item of s.items ?? []) {
+      const name = item.spec.element?.name;
+      const el = dash.elements[name];
+      if (!el) throw new Error(`Dashboard layout references a missing element: ${name}.`);
+      result.push({ ...panelV2(el), ...context });
+    }
+  }
+  walk(dash.layout, { variables: (dash.variables ?? []).map(v => v.spec) });
+  return result;
+}
+
+function classicPanels(dash) {
+  const result = [];
+  function walk(items, row) {
+    for (const p of items ?? []) {
+      if (p.type === 'row') {
+        if (p.panels?.length) walk(p.panels, p.title);
+        row = p.collapsed ? undefined : p.title;
+      } else {
+        result.push({ ...p, row, variables: dash.templating?.list ?? [] });
+      }
+    }
+  }
+  walk(dash.panels);
+  return result;
+}
+
+async function loadDashboard(uid, namespace, deadline) {
+  if (namespace && /^[\w-]+$/.test(namespace)) {
+    try {
+      const { spec } = await grafana(`/apis/dashboard.grafana.app/v2/namespaces/${namespace}/dashboards/${uid}`, undefined, deadline);
+      if (spec?.layout && spec.elements) return spec;
+    } catch (err) {
+      if (!/^HTTP (404|405)\b/.test(err.message)) throw err;
+    }
+  }
+  const { dashboard } = await grafana(`/api/dashboards/uid/${uid}`, undefined, deadline);
+  if (!dashboard) throw new Error('Unsupported dashboard response.');
+  return dashboard;
+}
+
+function titleOf(panel) {
+  return panel.title || panel.libraryPanel?.name || `(untitled ${panel.type})`;
+}
+
+function selectPanel(panels, inTab, selector) {
+  const id = selector.replace(/^(?:#|panel-)(?=\d+$)/, '');
+  const exact = panels.filter(p => String(p.id) === id);
+  if (exact.length === 1) return exact[0];
+  if (/^\d+$/.test(id)) throw new Error(`Panel ID ${id} not found. Use grafana_dashboards to list panel IDs.`);
+  const title = id.toLowerCase();
+  const exactTitle = inTab.filter(p => titleOf(p).toLowerCase() === title);
+  const matches = exactTitle.length ? exactTitle : inTab.filter(p => titleOf(p).toLowerCase().includes(title));
+  if (matches.length === 1) return matches[0];
+  if (!matches.length) throw new Error(`Panel "${id}" not found. Use grafana_dashboards to list panel IDs.`);
+  throw new Error(`Several panels match "${id}". Pass an ID: ${matches.map(p => p.id).join(', ')}.`);
+}
+
+export async function openDashboard(args) {
+  const link = parseLink(args.url);
+  const deadline = Date.now() + callTimeoutMs();
+  if (link.org) {
+    const user = await grafana('/api/user', undefined, deadline);
+    if (String(user.orgId) !== link.org) throw new Error(`Switch to Grafana organization ${link.org} in the browser before querying this link.`);
+  }
+  const settings = await frontendSettings(deadline);
+  const dash = link.explore ? { title: 'Explore' } : await loadDashboard(link.uid, settings.namespace, deadline);
+  const panels = link.explore ?? (dash.layout ? layoutPanels(dash) : classicPanels(dash));
+  const tab = args.tab ?? link.tab;
+  const tabs = [...new Set(panels.map(p => p.tab).filter(Boolean))];
+  const inTab = tab ? panels.filter(p => p.tab === tab) : panels;
+  // A dashboard with just one panel is still an index. A single Explore pane is a query link.
+  const selector = String(args.panel ?? link.panel ?? '').trim();
+  let panel;
+  if (selector) panel = selectPanel(panels, inTab, selector);
+  else if (link.explore?.length === 1) panel = panels[0];
+  if (!panel && !inTab.length) throw new Error(`No panels for this selection. Available tabs: ${tabs.join(', ') || 'none'}.`);
+  const time = dash.timeSettings ?? dash.time;
+  return {
+    title: dash.title, settings, panels, tabs, inTab, panel, deadline, now: Date.now(),
+    from: args.from ?? link.from ?? time?.from ?? 'now-1h', to: args.to ?? link.to ?? time?.to ?? 'now',
+    variables: link.vars, overrides: new Map(Object.entries(args.vars ?? {})),
+    libraries: new Map(), options: new Map(), results: new Map(),
+  };
+}
+
+export function panelTitle(p) {
+  return `#${p.id}  [${p.type}]  ${[p.tab, p.row, titleOf(p)].filter(Boolean).join(' / ')}`;
+}
+
+export function dashboardIndex(ctx) {
+  const items = ctx.panel ? [ctx.panel] : ctx.inTab;
+  const lines = [`${ctx.title}  ·  ${items.length} of ${ctx.panels.length} panels`];
+  if (ctx.tabs.length) lines.push(`Tabs: ${ctx.tabs.join(' | ')}`);
+  let group = '';
+  for (const p of items) {
+    const heading = [p.tab, p.row].filter(Boolean).join(' / ');
+    if (heading !== group) {
+      lines.push('', heading || ctx.title);
+      group = heading;
+    }
+    lines.push(`#${p.id}  ${titleOf(p)}`);
+  }
+  lines.push('', 'Use grafana_panel with the same URL and panel=<ID> to read one visualization.');
+  return lines.join('\n');
+}
+
+export async function describeDashboard(args) {
+  return dashboardIndex(await openDashboard(args));
+}
+
+export async function expandPanel(ctx, panel) {
+  const uid = panel.libraryPanel?.uid;
+  if (!uid || panel.targets?.length) return panel;
+  if (!/^[\w-]+$/.test(uid)) throw new Error('Invalid library panel uid.');
+  if (!ctx.libraries.has(uid)) {
+    const { result } = await grafana(`/api/library-elements/${uid}`, undefined, ctx.deadline);
+    if (!result?.model) throw new Error('Missing library panel definition.');
+    ctx.libraries.set(uid, result.model);
+  }
+  const model = ctx.libraries.get(uid);
+  return { ...panel, ...model, id: panel.id, title: panel.title || model.title };
+}

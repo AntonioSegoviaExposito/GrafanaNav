@@ -37,7 +37,8 @@ before(async () => {
   setCookies(sandbox.root, [{}]);
   grafana = await startGrafana(handler);
   process.env.GRAFANA_URL = grafana.url;
-  ({ grafana: grafanaCall, lokiRange, lokiLabels } = await import('../src/grafana.js'));
+  ({ grafana: grafanaCall } = await import('../src/grafana.js'));
+  ({ lokiRange, lokiLabels } = await import('../src/loki.js'));
 });
 
 after(async () => {
