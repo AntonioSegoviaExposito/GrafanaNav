@@ -1,0 +1,53 @@
+README.md
+  s_fea6a17c415ffb::t_70a7c8503ba87c 3,11-13,25,40,61-65,69-142,159,166,173,176-177
+package.json
+  s_fea6a17c415ffb::t_d8226e49fd1963 4
+src/dashboard.js
+  s_fea6a17c415ffb::t_5224038f15d4f7 1-189
+src/grafana.js
+  s_fea6a17c415ffb::t_0a0d20f5e20311 6,12,41,46,48,165-167,169-170,172-178,181-184,187-191,193-194,197-199,202-205,208-218,222,224,228
+src/loki.js
+  s_fea6a17c415ffb::t_be39c15405da01 1-215
+src/panel.js
+  s_fea6a17c415ffb::t_41201d054ec33c 1-101
+src/prometheus.js
+  s_fea6a17c415ffb::t_f275fa70b35366 1-31
+src/results.js
+  s_fea6a17c415ffb::t_42b89d1a766c7c 1-27
+src/series.js
+  s_fea6a17c415ffb::t_760857ad9a0113 1-123
+src/server.js
+  s_fea6a17c415ffb::t_6d984c5e7bdf68 6-12,22-25,33,45-50,52-54,56-64,66-108,125-126,139-141,144-145,147-223,225
+src/time.js
+  s_fea6a17c415ffb::t_7e68771d78c81f 1-59
+src/variables.js
+  s_fea6a17c415ffb::t_9b4d3d39e82f59 1-116
+test/fixes.test.js
+  s_fea6a17c415ffb::t_07eef3f5db37fa 66-67
+test/panels.test.js
+  s_fea6a17c415ffb::t_53f17cc68c1ad6 1-245
+test/queries.test.js
+  s_fea6a17c415ffb::t_2d9fc64d06819c 1-175
+test/series.test.js
+  s_fea6a17c415ffb::t_b6f0a9aecba55b 1-93
+test/server-fixes.test.js
+  s_fea6a17c415ffb::t_3e7fefe4027160 35,37,45-57
+test/timeouts.test.js
+  s_fea6a17c415ffb::t_57ed1b6915b375 40-41
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b4679c6e34a5d08c0564d5de3cbb4ee54452f4d8",
+  "prompts": {},
+  "sessions": {
+    "s_fea6a17c415ffb": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d6291bd67ffecbzKOFRmccJfZk",
+        "model": "gemini-4-hydrogen"
+      },
+      "human_author": "antoniose <antoniose@ext.inditex.com>"
+    }
+  }
+}
