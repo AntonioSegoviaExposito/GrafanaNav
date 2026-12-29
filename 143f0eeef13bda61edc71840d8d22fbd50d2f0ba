@@ -1,0 +1,43 @@
+README.md
+  s_b12cfd1a0e3d1b::t_6408f24ff6a8a9 3-5,66-69,73-116,119,251,261
+package.json
+  s_b12cfd1a0e3d1b::t_7c17af52adce96 4
+src/dashboard.js
+  s_b12cfd1a0e3d1b::t_242265cc109852 2,178-189
+src/datasource.js
+  s_b12cfd1a0e3d1b::t_10394c8d1d82e3 1-79
+src/grafana.js
+  s_b12cfd1a0e3d1b::t_9d78a37ce996b8 115,117,120,130-144,198-204,206-208
+src/panel.js
+  s_b12cfd1a0e3d1b::t_379766987f37b6 2,105-112
+src/render.js
+  s_b12cfd1a0e3d1b::t_ff76cb6892b37e 55
+src/search.js
+  s_b12cfd1a0e3d1b::t_8bc4ee1658c2ee 1-76
+src/server.js
+  s_b12cfd1a0e3d1b::t_774a80368ba824 7,24,27-28,31,37,214-245,255-268,285,292
+test/datasource.test.js
+  s_b12cfd1a0e3d1b::t_1d9cd1b1edd337 1-170
+test/panels.test.js
+  s_b12cfd1a0e3d1b::t_6418c598e6ecc7 129-137,151-170
+test/search.test.js
+  s_b12cfd1a0e3d1b::t_9948ba0812b84a 1-151
+test/server-fixes.test.js
+  s_b12cfd1a0e3d1b::t_2f8b5ab37b57ea 35,37-44
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "143f0eeef13bda61edc71840d8d22fbd50d2f0ba",
+  "prompts": {},
+  "sessions": {
+    "s_b12cfd1a0e3d1b": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d439476aaffe5M7w1DmlGY0GIU",
+        "model": "gemini-4-hydrogen"
+      },
+      "human_author": "antoniose <antoniose@ext.inditex.com>"
+    }
+  }
+}
