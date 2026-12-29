@@ -1,0 +1,19 @@
+TODO.md
+  s_b12cfd1a0e3d1b::t_3f55eafe167499 1-58
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "19f6b08526142b2d59a772008f606f0bccecad41",
+  "prompts": {},
+  "sessions": {
+    "s_b12cfd1a0e3d1b": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d439476aaffe5M7w1DmlGY0GIU",
+        "model": "gemini-4-hydrogen"
+      },
+      "human_author": "antoniose <antoniose@ext.inditex.com>"
+    }
+  }
+}
