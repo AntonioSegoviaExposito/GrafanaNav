@@ -52,5 +52,5 @@ export function screenshot(ctx, panel, range) {
   const zone = ctx.timezone === 'browser' ? TZ : ctx.timezone;
   params.set('timezone', zone);
   params.set('tz', zone);
-  return grafana(path, params, ctx.deadline, readPng);
+  return grafana(path, params, ctx.deadline, { readImage: readPng });
 }

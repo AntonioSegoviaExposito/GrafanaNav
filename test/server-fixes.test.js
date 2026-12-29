@@ -32,10 +32,16 @@ after(async () => {
   sandbox.cleanup();
 });
 
-test('the eight tools declare themselves read-only and open-world', async () => {
+test('only the generic datasource query may mutate data and is non-idempotent', async () => {
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map(t => t.name).sort(), ['grafana_dashboards', 'grafana_panel', 'loki_datasources', 'loki_labels', 'loki_query', 'prom_datasources', 'prom_labels', 'prom_query']);
-  for (const t of tools) assert.deepEqual({ r: t.annotations?.readOnlyHint, o: t.annotations?.openWorldHint }, { r: true, o: true }, t.name);
+  assert.deepEqual(tools.map(t => t.name).sort(), ['grafana_dashboards', 'grafana_datasources', 'grafana_panel', 'grafana_query', 'loki_datasources', 'loki_labels', 'loki_query', 'prom_datasources', 'prom_labels', 'prom_query']);
+  for (const t of tools) {
+    assert.equal(t.annotations.openWorldHint, true);
+    assert.equal(t.annotations.readOnlyHint, t.name !== 'grafana_query', t.name);
+  }
+  const raw = tools.find(t => t.name === 'grafana_query');
+  assert.equal(raw.annotations.destructiveHint, true);
+  assert.equal(raw.annotations.idempotentHint, false);
 });
 
 test('the server version comes from package.json', () => {

@@ -126,6 +126,15 @@ test('both tools return the same title index for a dashboard without querying da
   assert.ok(!grafana.requests.slice(start).some(r => /proxy|library/.test(r.path)));
 });
 
+test('opening a dashboard UID keeps the selected tab in the URL for grafana_panel', async () => {
+  const response = await client.callTool({ name: 'grafana_dashboards', arguments: { uid: 'shop', tab: 'Logs' } });
+  assert.ok(!response.isError, text(response));
+  const [link, ...index] = text(response).split('\n');
+  assert.equal(new URL(link).searchParams.get('dtab'), 'Logs');
+  assert.equal(await run({ url: link }), index.join('\n'));
+  assert.match(index.join('\n'), /2 of 6 panels/);
+});
+
 test('inspection stays read-only for a direct panel link and a copied ID can override it', async () => {
   const direct = url + '&viewPanel=panel-3';
   const start = grafana.requests.length;
@@ -137,6 +146,26 @@ test('inspection stays read-only for a direct panel link and a copied ID can ove
   assert.match(data, /#1 .*HTTP Errors/);
   assert.doesNotMatch(data, /#3 |test line/);
   assert.equal(grafana.requests.slice(start).filter(r => /proxy|library/.test(r.path)).length, 1);
+});
+
+test('inspect returns saved targets, including hidden ones, without evaluating variables, queries or screenshots', async () => {
+  const start = grafana.requests.length;
+  const info = JSON.parse(await run({ panel: 1, inspect: true, link: true, screenshot: true }));
+  assert.equal(info.id, 1);
+  assert.equal(info.targets[0].expr, spec.elements.errors.spec.data.spec.queries[0].spec.query.spec.expr);
+  assert.deepEqual(info.targets[0].datasource, { type: 'prometheus', uid: 'p' });
+  assert.equal(info.targets[1].hide, true);
+  const target = JSON.parse(await run({ panel: 2, refId: 'A', inspect: true }));
+  assert.equal(target.targets.length, 1);
+  assert.match(target.targets[0].expr, /\$job/);
+  const library = JSON.parse(await run({ panel: 3, inspect: true }));
+  assert.equal(library.datasource.uid, '${ds}');
+  assert.equal(library.targets[0].expr, '{env="$env"} |= "$search"');
+  const source = JSON.parse(await run({ panel: 4, inspect: true }));
+  assert.equal(source.targets[0].panelId, 3);
+  const bad = await client.callTool({ name: 'grafana_panel', arguments: { url, panel: 1, inspect: true, refId: 'unknown' } });
+  assert.ok(bad.isError);
+  assert.ok(!grafana.requests.slice(start).some(r => /proxy|render|\/ds\/query/.test(r.path)));
 });
 
 test('choosing one title returns both HTTP error classes together and skips every unrelated or hidden query', async () => {

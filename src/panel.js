@@ -1,4 +1,5 @@
 import { dashboardIndex, expandPanel, openDashboard, panelTitle } from './dashboard.js';
+import { jsonResult } from './datasource.js';
 import { focusText, panelLinks, wantsLink } from './links.js';
 import { loki, lokiRange } from './loki.js';
 import { promQuery } from './prometheus.js';
@@ -101,6 +102,14 @@ export async function queryPanel(args) {
   const ctx = await openDashboard(args);
   if (!ctx.panel) return dashboardIndex(ctx);
   const panel = await expandPanel(ctx, ctx.panel);
+  if (args.inspect) {
+    // Return stored models before resolving time macros, variable lookups or plugin-specific expressions.
+    const targets = (panel.targets ?? []).filter(t => !args.refId || t.refId === args.refId);
+    if (args.refId && !targets.length) throw new Error(`No query with refId "${args.refId}".`);
+    return jsonResult({
+      id: panel.id, title: panel.title, datasource: panel.datasource, targets,
+    });
+  }
   const range = panelRange(ctx, panel, args);
   const focus = focusRange(range, args.focus, ctx.now);
   const link = wantsLink(args);

@@ -1,6 +1,8 @@
 # GrafanaNav
 
-Read-only MCP server for Loki logs, Prometheus metrics and Grafana panels. It uses your Firefox session to inspect dashboard links, discover datasources and labels, and run LogQL and PromQL queries. The tools include query examples and usage instructions.
+MCP server for Grafana panels, Loki logs, Prometheus metrics and raw datasource queries. It uses your Firefox session to find dashboards, inspect panels, discover datasources and run queries.
+
+**Access and side effects.** The discovery, inspection, panel, Loki and Prometheus tools are read-only. The general-purpose `grafana_query` tool is enabled by default and can change data or incur charges, depending on the plugin and its configured credentials. GrafanaNav does not validate plugin query semantics.
 
 ## Configuration
 
@@ -61,14 +63,60 @@ Misconfigurations get a specific message instead of a generic failure: a redirec
 | `prom_datasources` | Prometheus datasources and the one selected by default |
 | `prom_labels` | Discover metrics with `label: "__name__"` and `contains`. Pass a metric or series selector to discover its labels and their values. |
 | `prom_query` | PromQL range or instant query, with an optional Explore link |
-| `grafana_dashboards` | List visualization IDs and titles by tab and row without running queries |
-| `grafana_panel` | Read one selected visualization or Explore pane, with optional links and a native dashboard panel PNG |
+| `grafana_datasources` | Discover all visible sources by name, UID and plugin type |
+| `grafana_query` | Send a raw plugin query through Grafana and receive its original response |
+| `grafana_dashboards` | Browse folders, search by title or tag and open a dashboard by UID or URL to list visualizations |
+| `grafana_panel` | Inspect saved queries or read one visualization or Explore pane, with optional links and a native dashboard panel PNG |
 
 Times accept `now`, `now-30m` (units `s m h d w`), short dates (`2026-02-11` or `11/02/2026`, spanning 00:00:00.000 in `from` to 23:59:59.999 in `to` local time), ISO timestamps (without zone = local time), and epoch seconds, milliseconds or nanoseconds. Multi-day ranges exceeding Loki's `max_query_length` are transparently split into sub-windows. The default range is the last hour.
 
+### Querying any datasource
+
+1. Call `grafana_datasources` with `{}`. Optionally filter by `type` (a fragment of the plugin ID or display name) or `datasource` (exact UID or name). The catalog includes frontend-only plugins. A plugin advertising backend support may still need specific permissions or frontend preparation.
+2. To see an existing query, call `grafana_panel` with a dashboard URL, a panel ID and `inspect: true`. This returns the saved `targets` including hidden ones. Pass `refId` to select a single target. Inspection takes precedence over execution, links and screenshots. It retains placeholders and skips variable lookups. A shared dashboard query may refer to another panel by `panelId`.
+3. Consult the plugin's official query model documentation. Use the target's datasource or the panel's inherited datasource. Resolve template variables, frontend macros and plugin options as needed. Pass one JSON query object to `grafana_query`.
+
+For example, this call uses the raw endpoint with a Prometheus constant. Substitute the UID from your catalog.
+
+```json
+{
+  "datasource": "metrics-uid",
+  "from": "now-5m",
+  "to": "now",
+  "query": {
+    "refId": "A",
+    "expr": "vector(1)",
+    "instant": true,
+    "range": false
+  }
+}
+```
+
+GrafanaNav resolves the selected datasource against the current session, sets `query.datasource` to its UID and type, defaults `refId` to `A` and wraps the model in `queries`. It converts the range to epoch milliseconds and sends one `POST /api/ds/query`. The raw tool preserves the original response text, including frames and per-query errors. HTTP failures are marked as MCP errors. A timeout or connection loss may leave the outcome uncertain. The MCP never retries this POST automatically.
+
+**Large responses.** For `grafana_query`, `grafana_datasources` and panel inspection, the inline limit is 32 KiB of UTF-8. Larger responses are saved in full to a unique `grafana-nav-<uuid>.json` file in the MCP host's system temporary directory. The tool returns the absolute path and byte count. Read only the parts you need. Raw responses stream to disk as they arrive. Files are created with owner-only permissions on POSIX systems. They may contain sensitive data. Remove them when finished. The MCP removes incomplete files if a transfer fails.
+
+### Finding a dashboard without a URL
+
+Use `grafana_dashboards` for each step. Browsing and searching return only names and UIDs. Opening a dashboard lists panel IDs and titles. Neither step runs datasource queries.
+
+| Arguments | Result |
+|-----------|--------|
+| `{}` | Root folders and dashboards outside any folder |
+| `{"query":"accounts"}` | Matching folder and dashboard titles across the current organization, grouped by parent |
+| `{"tag":"accounts"}` | Dashboards with that Grafana tag |
+| `{"folder":"web"}` | Direct subfolders and dashboards in folder `web` |
+| `{"folder":"web","query":"accounts","tag":"service"}` | Dashboard titles matching both filters in that folder |
+| `{"uid":"shop"}` | A single dashboard URL and the index of its visualizations |
+| `{"uid":"shop","tab":"Overview"}` | The index for one tab and a URL that preserves it |
+
+Use a folder UID or a unique name fragment. A slash can be part of a folder name. Ambiguous names return candidates and their parent folders. To descend another level, pass a child's UID as `folder`. Search covers titles and tags only. A name match alone does not establish which team owns a dashboard.
+
+Browse and search return up to 100 entries per page. Counts apply to the current page. When more results are available, repeat the same filters with the indicated `page`. To open a dashboard, start a new call with its `uid` or `url`, optionally adding `tab` or `panel`. Use the original URL when you have time or variable selections to preserve.
+
 ### Reviewing a dashboard
 
-First, pass the complete URL to `grafana_dashboards`. A dashboard URL without a panel selection also returns this index in `grafana_panel`, even when the tab contains a single visualization. Neither path runs datasource queries or loads library panels.
+If you already have a link, pass the complete URL to `grafana_dashboards`. A dashboard URL without a panel selection also returns this index in `grafana_panel`, even when the tab contains a single visualization. Neither path runs datasource queries or loads library panels.
 
 ```json
 {
@@ -200,7 +248,7 @@ Errors start with `ERR` and include the backend message, available datasources o
 
 ## Cache
 
-Everything lives under `<os temp dir>/grafana-nav/<hash of GRAFANA_URL>/`, readable only by the user:
+The session and specialized datasource cache live under `<os temp dir>/grafana-nav/<hash of GRAFANA_URL>/`, readable only by the user:
 
 - `session.json`: Grafana cookies and the browser profile they came from.
 - `datasources-v2.json`: Loki and Prometheus datasources, refreshed after an hour or when a requested one is missing.
@@ -210,7 +258,7 @@ Deleting the folder is harmless: the cookies are read again from the browser.
 ## Limits
 
 - Requests that Grafana does not answer within 60s (or tool calls exceeding 120s) are aborted with an error, so a hung request cannot block later calls. Multi-day ranges split into sub-windows stop at 24 windows or at the call deadline and return what was collected, ending with a `PARTIAL RESULT` notice stating the covered range.
-- Queries go through Grafana's datasource proxy (`/api/datasources/proxy/uid/<uid>/` followed by `loki/api/v1/` or `api/v1/`) with the permissions and server limits of the signed-in user.
+- Specialized Loki and Prometheus queries go through Grafana's datasource proxy (`/api/datasources/proxy/uid/<uid>/` followed by `loki/api/v1/` or `api/v1/`). Raw queries use Grafana's datasource query endpoint. Both are subject to Grafana permissions and server limits.
 - Up to 5000 log lines per call; page with the `to` (or `from`) given in the footer. Loki's `end` is exclusive, so going backward the footer gives the last timestamp plus 1 ns: lines that share the boundary timestamp are then repeated instead of skipped.
 - `extract` is applied to the first 100000 characters of each line.
 - `loki_labels` and `prom_labels` list up to 500 names or values per call.

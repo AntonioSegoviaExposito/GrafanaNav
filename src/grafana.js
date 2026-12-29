@@ -112,12 +112,12 @@ function enqueue(task) {
 }
 
 // `deadline` (epoch ms) bounds a whole tool call; calls that do not pass one get a fresh deadline.
-export function grafana(path, params, deadline = Date.now() + callTimeoutMs(), readImage) {
+export function grafana(path, params, deadline = Date.now() + callTimeoutMs(), options = {}) {
   // fetch (and reading the body) aborts with a TimeoutError / AbortError: say which limit was hit.
-  return enqueue(() => grafanaRequest(path, params, deadline, readImage).catch((err) => { throw timeoutError(err, deadline); }));
+  return enqueue(() => grafanaRequest(path, params, deadline, options).catch((err) => { throw timeoutError(err, deadline); }));
 }
 
-async function grafanaRequest(path, params, deadline, readImage) {
+async function grafanaRequest(path, params, deadline, { readImage, post, readRaw }) {
   if (!BASE) throw new Error('GRAFANA_URL is not set: start the server with GRAFANA_URL set to the Grafana address you open in the browser, e.g. https://grafana.example.com');
   const url = `${BASE}${path}${params ? `?${new URLSearchParams(params)}` : ''}`;
   session ??= await load('session.json', null);
@@ -127,7 +127,21 @@ async function grafanaRequest(path, params, deadline, readImage) {
     fresh = true;
   }
   for (let attempt = 0; ;) {
-    const res = await fetch(url, { headers: { Cookie: session.cookie, Accept: readImage ? 'image/png' : 'application/json' }, redirect: 'manual', signal: requestSignal(deadline) });
+    const headers = { Cookie: session.cookie, Accept: readImage ? 'image/png' : 'application/json' };
+    if (post) headers['Content-Type'] = 'application/json';
+    const res = await fetch(url, {
+      method: post ? 'POST' : 'GET', body: post, headers, redirect: 'manual', signal: requestSignal(deadline),
+    });
+    // A plugin query may have side effects. Never replay it, even after a login redirect or rate limit.
+    if (post) {
+      const html = res.headers.get('content-type')?.includes('text/html');
+      if (res.status === 401 || (res.status >= 300 && res.status < 400) || (html && res.ok)) {
+        await res.body?.cancel();
+        session = null;
+        throw new Error(`Grafana rejected the browser session (HTTP ${res.status}). Check the session and query outcome before retrying.`);
+      }
+      return readRaw(res);
+    }
     if (res.status === 401 || (res.status >= 300 && res.status < 400)) {
       const redirect = res.status === 401 ? null : redirectInfo(res, url);
       if (redirect?.kind === 'address') {
@@ -181,11 +195,17 @@ const CATALOG = 'datasources-v2.json';
 
 export async function frontendSettings(deadline) {
   const { datasources, defaultDatasource, namespace, rendererAvailable } = await grafana('/api/frontend/settings', undefined, deadline);
-  const list = Object.values(datasources ?? {})
-    .filter(d => d.uid && (d.type === LOKI.type || d.type === PROM.type))
-    .map(({ type, name, uid, isDefault, jsonData }) => ({ type, name, uid, isDefault: Boolean(isDefault), timeInterval: jsonData?.timeInterval }))
+  // Expose only public identifiers and plugin metadata. Keep connection settings out of discovery.
+  const sources = Object.values(datasources ?? {})
+    .filter(d => d.uid && d.type)
+    .map(({ type, name, uid, isDefault, meta, jsonData }) => ({
+      type, name: name || uid, uid, isDefault: Boolean(isDefault || (name && name === defaultDatasource)),
+      plugin: meta?.name, version: meta?.info?.version, backend: meta?.backend, timeInterval: jsonData?.timeInterval,
+    }))
     .sort((a, b) => a.name.localeCompare(b.name));
-  return { list, defaultDatasource, namespace, rendererAvailable };
+  // Only the specialized tools use the one-hour cache and automatic panel execution.
+  const list = sources.filter(d => d.type === LOKI.type || d.type === PROM.type);
+  return { sources, list, defaultDatasource, namespace, rendererAvailable };
 }
 
 async function fetchCatalog() {

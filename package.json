@@ -1,7 +1,7 @@
 {
   "name": "grafana-nav",
   "version": "1.0.0",
-  "description": "Read-only MCP server for Loki and Prometheus through Grafana using the Firefox session",
+  "description": "MCP server for Grafana panels, Loki, Prometheus and raw datasource queries through a Firefox session",
   "type": "module",
   "bin": "src/server.js",
   "engines": {

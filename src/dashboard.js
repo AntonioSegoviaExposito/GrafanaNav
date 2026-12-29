@@ -1,4 +1,5 @@
 import { BASE, callTimeoutMs, frontendSettings, grafana } from './grafana.js';
+import { searchDashboards } from './search.js';
 
 // Parse links locally. Only fixed API routes under GRAFANA_URL may use the browser session.
 export function parseLink(raw, base = BASE) {
@@ -174,7 +175,18 @@ export function dashboardIndex(ctx) {
 }
 
 export async function describeDashboard(args) {
-  return dashboardIndex(await openDashboard(args));
+  const { url, uid, folder, query, tag, page, tab, panel } = args;
+  if (!url && !uid) {
+    if (tab !== undefined || panel !== undefined) throw new Error('Select a dashboard with uid or url before choosing a tab or panel.');
+    return searchDashboards(args);
+  }
+  if (url && uid) throw new Error('Pass either url or uid for a dashboard.');
+  if (folder || query || tag || page !== undefined) throw new Error('Use folder, query, tag and page only when searching without url or uid.');
+  if (url) return dashboardIndex(await openDashboard(args));
+  if (!/^[\w-]+$/.test(uid)) throw new Error('Invalid dashboard UID.');
+  const link = `${BASE}/d/${uid}${tab ? '?' + new URLSearchParams({ dtab: tab }) : ''}`;
+  const index = dashboardIndex(await openDashboard({ ...args, url: link }));
+  return `${link}\n${index}`;
 }
 
 export async function expandPanel(ctx, panel) {
