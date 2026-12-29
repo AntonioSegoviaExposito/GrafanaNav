@@ -20,7 +20,7 @@ export function queryText(response, ds, { start, end, step, output, instant }, l
   const range = instant ? `at ${stamp(nsToMs(end))}` : `${stamp(nsToMs(start))} → ${stamp(nsToMs(end))}`;
   const resolution = data.resultType === 'matrix' && output === 'summary' && step ? `  ·  step=${step}` : '';
   const head = `${data.resultType.toUpperCase()}  ·  ${ds.name}  ·  ${range} ${TZ}${resolution}`;
-  const body = data.resultType === 'streams' ? streams(data.result, logOptions) : formatSeries(data, output, step);
+  const body = data.resultType === 'streams' ? streams(data.result, logOptions, response.partial) : formatSeries(data, output, step);
   return [head, '', ...body, ...notices(response)].join('\n');
 }
 

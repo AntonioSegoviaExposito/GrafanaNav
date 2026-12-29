@@ -1,8 +1,8 @@
 # GrafanaNav
 
-MCP server for Grafana panels, Loki logs, Prometheus metrics and raw datasource queries. It uses your Firefox session to find dashboards, inspect panels, discover datasources and run queries.
+MCP server for Grafana panels and alerts, Loki logs, Prometheus metrics, Tempo traces and raw datasource queries. It uses your Firefox session to find dashboards, inspect panels, discover datasources and run queries.
 
-**Access and side effects.** The discovery, inspection, panel, Loki and Prometheus tools are read-only. The general-purpose `grafana_query` tool is enabled by default and can change data or incur charges, depending on the plugin and its configured credentials. GrafanaNav does not validate plugin query semantics.
+**Access and side effects.** The discovery, inspection, panel, alert, trace, Loki and Prometheus tools are read-only. The general-purpose `grafana_query` tool is enabled by default and can change data or incur charges, depending on the plugin and its configured credentials. GrafanaNav does not validate plugin query semantics.
 
 ## Configuration
 
@@ -12,7 +12,7 @@ MCP server for Grafana panels, Loki logs, Prometheus metrics and raw datasource 
 | `LOKI_DATASOURCE` | no | Name or uid of the Loki datasource used when a tool call does not pass `datasource`. Without it, the only Loki datasource, or the one marked default in Grafana. |
 | `PROM_DATASOURCE` | no | Name or uid of the preferred Prometheus datasource. The same selection rules apply within Prometheus. |
 
-With one datasource of each type, `GRAFANA_URL` is sufficient. Either type can be used independently. When several sources of one type are available and none is the default, pass `datasource` to the tool or set the corresponding preference.
+With one datasource of each type, `GRAFANA_URL` is sufficient. Each datasource type can be used independently. When several sources of one type are available and none is the default, pass `datasource` to the tool or set the corresponding preference.
 
 Requires Node.js 22.13 or later (built-in `node:sqlite`).
 
@@ -59,10 +59,12 @@ Misconfigurations get a specific message instead of a generic failure: a redirec
 |------|------|
 | `loki_datasources` | Loki datasources (uid, name) and which one is used by default |
 | `loki_labels` | Label names, or the values of one label, in a time range; optionally only for the streams of a selector and filtered by text |
-| `loki_query` | Any LogQL query: log lines (with stream labels, tail/middle truncation, optional regex `extract`, and paging) or metric series; optional Explore link |
+| `loki_query` | LogQL metrics or logs grouped by default. Supports individual lines, regex extraction, paging and Explore links. |
 | `prom_datasources` | Prometheus datasources and the one selected by default |
 | `prom_labels` | Discover metrics with `label: "__name__"` and `contains`. Pass a metric or series selector to discover its labels and their values. |
 | `prom_query` | PromQL range or instant query, with an optional Explore link |
+| `grafana_alerts` | Find active instances, inspect a Grafana-managed rule or read its state history |
+| `grafana_trace` | Summarize a Tempo trace by service and operation or inspect a single span |
 | `grafana_datasources` | Discover all visible sources by name, UID and plugin type |
 | `grafana_query` | Send a raw plugin query through Grafana and receive its original response |
 | `grafana_dashboards` | Browse folders, search by title or tag and open a dashboard by UID or URL to list visualizations, inspect variables or read annotations |
@@ -94,7 +96,32 @@ For example, this call uses the raw endpoint with a Prometheus constant. Substit
 
 GrafanaNav resolves the selected datasource against the current session, sets `query.datasource` to its UID and type, defaults `refId` to `A` and wraps the model in `queries`. It converts the range to epoch milliseconds and sends one `POST /api/ds/query`. The raw tool preserves the original response text, including frames and per-query errors. HTTP failures are marked as MCP errors. A timeout or connection loss may leave the outcome uncertain. The MCP never retries this POST automatically.
 
-**Large responses.** For `grafana_query`, `grafana_datasources` and panel inspection, the inline limit is 32 KiB of UTF-8. Larger responses are saved in full to a unique `grafana-nav-<uuid>.json` file in the MCP host's system temporary directory. The tool returns the absolute path and byte count. Read only the parts you need. Raw responses stream to disk as they arrive. Files are created with owner-only permissions on POSIX systems. They may contain sensitive data. Remove them when finished. The MCP removes incomplete files if a transfer fails.
+**Large responses.** For `grafana_query`, `grafana_datasources`, `grafana_alerts`, `grafana_trace` and panel inspection, the inline limit is 32 KiB of UTF-8. Larger responses are saved in full to a unique `grafana-nav-<uuid>.json` file in the MCP host's system temporary directory. The tool returns the absolute path and byte count. Read only the parts you need. Raw responses stream to disk as they arrive. Files are created with owner-only permissions on POSIX systems. They may contain sensitive data. Remove them when finished. The MCP removes incomplete files if a transfer fails.
+
+### Investigating Grafana alerts
+
+Use `grafana_alerts` to read Grafana-managed alerts visible to the current session. Each list returns `total`, `items`, `page` and, when available, `nextPage`. Pages start at 1 with 25 items by default. Set `limit` up to 100.
+
+| Arguments | Result |
+|-----------|--------|
+| `{}` | Firing, pending and recovering instances with labels, start times and dashboard or panel references where available |
+| `{"mode":"active","state":"pending","labels":{"team":"checkout"}}` | Instances matching the specified state and labels |
+| `{"mode":"rules","query":"latency"}` | Matching rule summaries, including inactive and paused rules |
+| `{"rule":"latency-uid"}` | One rule by UID or exact title. Includes interval, queries, conditions and threshold settings when accessible |
+| `{"mode":"history","rule":"latency-uid","from":"now-6h","to":"now"}` | State transitions in chronological order for one rule UID |
+
+Use `query` for text search and `labels` for exact matches. `folder` and `group` apply to instances and rules. Only history accepts time bounds. Some history backends require a rule UID. A history request fetches up to 1,000 events before local filtering and paging. Narrow the range if the result warns about this limit.
+
+An empty list means no visible matches. Access errors and unavailable history are reported separately. When the saved rule configuration is inaccessible, the tool returns the live rule information with a warning. To follow `dashboardUid` and `panelId`, open the dashboard with `grafana_dashboards` and use its URL and the panel ID with `grafana_panel`.
+
+### Following a request into Tempo
+
+1. Find a trace ID in a Loki example or use `groupPatterns: false` or `extract` to see individual matches. Prefer a sampled request when logs include a sampling flag.
+2. Call `grafana_trace` with `{"traceId":"0123456789abcdef0123456789abcdef","from":"now-15m","to":"now"}`. IDs have 16 or 32 hex digits. Pass a Tempo name or UID as `datasource` if there is no single or default Tempo source.
+3. Inspect `operations.items`, ordered by error count and then longest span. Each service and operation has a count, summed span duration, error count, slowest span and a sample error span ID when available. Use `page` and `limit` as for alerts. Overlapping spans can make `sumMs` exceed the elapsed `durationMs`.
+4. Repeat with a 16-digit hexadecimal `spanId` for the matching span details, including attributes, events, parent and direct child IDs when available.
+
+A missing trace returns `found: false`. Check the range and sampling. A missing root, missing parent or HTTP 206 sets `partial: true`. Each call reads Tempo again. The set of returned spans can vary even with fixed times. To check the summary, use the same absolute times and compare the span count and parent references with `grafana_query` on the same datasource using `{"queryType":"traceId","query":"0123456789abcdef0123456789abcdef"}` as its query model.
 
 ### Finding a dashboard without a URL
 
@@ -262,6 +289,12 @@ start=2026-10-08T10:00:00.000Z  step=300s  points=4
 
 ### Log results
 
+`loki_query` and log panels in `grafana_panel` group repeated lines by default. GrafanaNav applies the original LogQL filters, order and limit, then groups the returned page locally without extra requests. Counts cover that page only. The header flags limited or partial results. Use a LogQL metric for totals across an interval.
+
+Patterns normalize timestamps, IDs, IP addresses, durations and long numbers. For JSON logs, the grouping uses `message`, `short_message` or `msg` and selected fields such as severity, route and HTTP status. Other fields can vary within a group. Each recurring pattern shows its count, first and last appearance and an example when the text has been normalized. Single occurrences and lines over 100,000 characters stay separate. The grouped view abbreviates stream legends longer than 4,096 characters.
+
+Set `groupPatterns: false` to see each line in query order with the full legend. `extract` also switches to individual lines. Both modes honor `maxLineLength` and `truncate`. Metric results are unchanged. The following example uses `groupPatterns: false`.
+
 ```
 STREAMS  ·  Loki  ·  2026-10-08 11:51:22.363 → 2026-10-08 12:06:22.363 Europe/Madrid
 
@@ -292,7 +325,7 @@ Deleting the folder is harmless: the cookies are read again from the browser.
 ## Limits
 
 - Requests that Grafana does not answer within 60s (or tool calls exceeding 120s) are aborted with an error, so a hung request cannot block later calls. Multi-day ranges split into sub-windows stop at 24 windows or at the call deadline and return what was collected, ending with a `PARTIAL RESULT` notice stating the covered range.
-- Specialized Loki and Prometheus queries go through Grafana's datasource proxy (`/api/datasources/proxy/uid/<uid>/` followed by `loki/api/v1/` or `api/v1/`). Raw queries use Grafana's datasource query endpoint. Both are subject to Grafana permissions and server limits.
+- Specialized Loki and Prometheus queries go through Grafana's datasource proxy (`/api/datasources/proxy/uid/<uid>/` followed by `loki/api/v1/` or `api/v1/`). Raw queries and fixed Tempo trace lookups use Grafana's datasource query endpoint. Both are subject to Grafana permissions and server limits.
 - Up to 5000 log lines per call; page with the `to` (or `from`) given in the footer. Loki's `end` is exclusive, so going backward the footer gives the last timestamp plus 1 ns: lines that share the boundary timestamp are then repeated instead of skipped.
 - `extract` is applied to the first 100000 characters of each line.
 - `loki_labels` and `prom_labels` list up to 500 names or values per call.

@@ -42,7 +42,7 @@ export function jsonResult(value) {
   return responseText([Buffer.from(JSON.stringify(value))]);
 }
 
-function resolveSource(sources, name) {
+export function resolveSource(sources, name) {
   const exact = sources.find(d => d.uid === name);
   if (exact) return exact;
   const matches = sources.filter(d => d.name.toLowerCase() === name.toLowerCase());
@@ -70,10 +70,14 @@ export async function rawQuery({ datasource, query, from = 'now-1h', to = 'now' 
   const { start, end } = timeRange(from, to);
   // Resolve against the current session, never a cached UID from a previous organization.
   const { sources } = await frontendSettings(deadline);
-  const { uid, type } = resolveSource(sources, datasource);
+  return submitQuery(resolveSource(sources, datasource), query, { start, end }, deadline, readRaw);
+}
+
+// Only the generic tool accepts arbitrary models. Specialized readers build their own target.
+export function submitQuery({ uid, type }, query, { start, end }, deadline, readResponse) {
   const target = { ...query, refId: query.refId ?? 'A', datasource: { uid, type } };
   const post = JSON.stringify({
     from: String(nsToMs(start)), to: String(nsToMs(end)), queries: [target],
   });
-  return grafana('/api/ds/query', undefined, deadline, { post, readRaw });
+  return grafana('/api/ds/query', undefined, deadline, { post, readRaw: readResponse });
 }

@@ -34,7 +34,7 @@ after(async () => {
 
 test('only the generic datasource query may mutate data and is non-idempotent', async () => {
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map(t => t.name).sort(), ['grafana_dashboards', 'grafana_datasources', 'grafana_panel', 'grafana_query', 'loki_datasources', 'loki_labels', 'loki_query', 'prom_datasources', 'prom_labels', 'prom_query']);
+  assert.deepEqual(tools.map(t => t.name).sort(), ['grafana_alerts', 'grafana_dashboards', 'grafana_datasources', 'grafana_panel', 'grafana_query', 'grafana_trace', 'loki_datasources', 'loki_labels', 'loki_query', 'prom_datasources', 'prom_labels', 'prom_query']);
   for (const t of tools) {
     assert.equal(t.annotations.openWorldHint, true);
     assert.equal(t.annotations.readOnlyHint, t.name !== 'grafana_query', t.name);
@@ -58,6 +58,8 @@ test('a Loki-only installation keeps its default and does not send PromQL to Lok
   const run = async options => text(await client.callTool({ name: 'loki_query', arguments: { ...args, ...options } }));
   const logs = await run({});
   assert.match(logs, /STREAMS.*Loki/);
+  assert.match(logs, /3 local patterns/);
+  assert.doesNotMatch(await run({ groupPatterns: false }), /local patterns/);
   assert.equal(await run({ output: 'summary' }), logs);
 });
 

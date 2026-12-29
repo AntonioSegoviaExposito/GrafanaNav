@@ -29,7 +29,7 @@ Añadir a `grafana_dashboards` la opción `annotations: true` para consultar eve
 - Devolver hora, título, origen y panel cuando corresponda. No crear anotaciones, integrar fuentes adicionales ni inferir eventos a partir de picos.
 - **Verificación.** Comparar los marcadores con los visibles en Grafana para los mismos filtros. Comprobar por separado las anotaciones nativas y las generadas por Prometheus, incluido un intervalo sin eventos.
 
-### [ ] Descubrimiento de alertas con `grafana_alerts`
+### [x] Descubrimiento de alertas con `grafana_alerts`
 
 Crear una herramienta independiente de solo lectura para conocer las condiciones de alerta definidas por los equipos y relacionarlas con una investigación.
 
@@ -41,18 +41,18 @@ Crear una herramienta independiente de solo lectura para conocer las condiciones
 
 ## Prioridad baja
 
-### [ ] Correlación con trazas distribuidas
+### [x] Correlación con trazas distribuidas
 
 Seguir una petición desde una métrica anómala hasta sus logs y, a partir del `traceId`, localizar los servicios y operaciones que concentran la latencia o los errores.
 
-- Descubrir las fuentes disponibles con `grafana_datasources` y probar primero `grafana_query`. Evaluar si hace falta soporte específico después de comprobar qué permite el plugin instalado.
+- Usar `grafana_trace` con el `traceId` de Loki. Reutilizar el envío de consultas de `grafana_query` para leer una traza de Tempo sin cargar en el contexto todos los spans. Pasar `spanId` para consultar un detalle.
 - Devolver un resumen por servicio y operación con duración, estado y referencias para ampliar solo los spans relevantes.
 - **Verificación.** Seguir un identificador real desde Loki hasta la traza y contrastar tiempos y relaciones padre-hijo con Grafana. Señalar trazas parciales o ausentes.
 
-### [ ] Agrupación predeterminada de patrones de logs en Loki
+### [x] Agrupación predeterminada de patrones de logs en Loki
 
 Agrupar **por defecto** los mensajes repetidos en `loki_query` y en los paneles de logs de `grafana_panel`. Permitir `groupPatterns: false` para recuperar la salida actual línea a línea. Las consultas métricas de LogQL mantienen su formato.
 
-- Evaluar primero el soporte nativo de Loki en Inditex. Conservar los filtros y el intervalo de la consulta. Si la agrupación no está disponible, devolver las líneas con un aviso.
+- El endpoint nativo de patrones devolvió HTTP 404 en la instalación probada. Agrupar localmente las líneas de la página tras aplicar filtros, intervalo y límite, sin consultas adicionales. Mantener separadas las líneas de más de 100.000 caracteres y avisar. Con `extract`, procesar cada línea por separado.
 - Mostrar patrón, frecuencia, primera y última aparición y una línea representativa cuando estén disponibles. Indicar si el recuento cubre todo el intervalo o solo una muestra limitada.
 - **Verificación.** Probar mensajes repetidos con identificadores variables, errores poco frecuentes y respuestas parciales. Comprobar que desactivar la agrupación conserva orden, límites, extracción y truncamiento de la salida actual.

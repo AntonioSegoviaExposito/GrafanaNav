@@ -298,6 +298,14 @@ test('compare shifts every visible metric target and only reads base logs', asyn
     assert.equal(queries()[before + i].params.start, String(1760000000 - delta));
   }
   const n = queries().length;
-  assert.match(await run({ panel: 3, compare: ['1d'] }), /test line[^]*Warning: compare skipped/);
+  assert.match(await run({ panel: 3, compare: ['1d'] }), /local patterns[^]*test line[^]*Warning: compare skipped/);
   assert.equal(queries().length, n + 1);
+});
+
+test('panel log grouping can be disabled without an extra query', async () => {
+  const before = queries().length;
+  const lines = await run({ panel: 3, groupPatterns: false });
+  assert.match(lines, /test line/);
+  assert.doesNotMatch(lines, /local patterns/);
+  assert.equal(queries().length, before + 1);
 });

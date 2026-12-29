@@ -49,7 +49,7 @@ function metadata(panel) {
 async function runTarget(ctx, panel, target, args, range) {
   const { ds, query, instant, step, legend } = await resolveTarget(ctx, panel, target, range, args.step);
   const opts = { ...range, step: instant ? undefined : step, instant, query, output: args.output };
-  const logOptions = { limit: 100, direction: 'backward', maxLineLength: 1000 };
+  const logOptions = { limit: 100, direction: 'backward', maxLineLength: 1000, groupPatterns: args.groupPatterns };
   // Reused dashboard panels must see the same samples even while logs are arriving.
   const key = JSON.stringify([ds.uid, query, instant, step, String(range.start), String(range.end)]);
   let response = ctx.results.get(key);

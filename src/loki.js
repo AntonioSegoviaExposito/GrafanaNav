@@ -1,4 +1,5 @@
 import { callTimeoutMs, envNumber, grafana, GrafanaTimeout } from './grafana.js';
+import { groupLogs } from './patterns.js';
 import { nsToMs, stamp } from './time.js';
 
 const maxWindows = () => Math.max(1, Math.floor(envNumber('GRAFANA_MAX_WINDOWS', 24)));
@@ -157,8 +158,8 @@ export async function lokiLabels(ds, endpoint, { start, end, query }, deadline =
   }
 }
 
-// `extract` runs on at most this many characters of each line, so one huge line cannot keep the server busy.
-const EXTRACT_MAX_INPUT = 100_000;
+// Bound regex work on large payloads. Pattern matching must never merge lines on a common prefix alone.
+const MAX_LINE_INPUT = 100_000;
 const pairsOf = (labels) => Object.entries(labels).map(([k, v]) => `${k}=${JSON.stringify(v)}`);
 function cut(line, max, mode = 'tail') {
   if (!max || line.length <= max) return line;
@@ -181,14 +182,14 @@ export function compileExtract(pattern) {
 
 function formatLine(line, max, truncate, matcher) {
   if (!matcher) return cut(line, max, truncate);
-  const capped = line.length > EXTRACT_MAX_INPUT;
-  const hits = Array.from((capped ? line.slice(0, EXTRACT_MAX_INPUT) : line).matchAll(matcher), m => m[0]).filter(Boolean);
+  const capped = line.length > MAX_LINE_INPUT;
+  const hits = Array.from((capped ? line.slice(0, MAX_LINE_INPUT) : line).matchAll(matcher), m => m[0]).filter(Boolean);
   if (hits.length) return cut(hits.join('  ⋯  '), max, truncate);
-  return capped ? `(no \`extract\` match in first ${EXTRACT_MAX_INPUT} chars)` : '(no `extract` match in line)';
+  return capped ? `(no \`extract\` match in first ${MAX_LINE_INPUT} chars)` : '(no `extract` match in line)';
 }
 
 // Log entries of every stream merged in query order. Labels shared by all streams print once; the rest go to a legend.
-export function streams(result, { limit, direction, maxLineLength, truncate, matcher }) {
+export function streams(result, { limit, direction, maxLineLength, truncate, matcher, groupPatterns = true }, partial) {
   const entries = result.flatMap((s, i) => s.values.map(([ns, line]) => ({ ns: BigInt(ns), line, i })));
   if (!entries.length) return ['No log lines match in this range.'];
   const order = direction === 'forward' ? 1 : -1;
@@ -196,14 +197,42 @@ export function streams(result, { limit, direction, maxLineLength, truncate, mat
   const capped = entries.length >= limit;
   if (entries.length > limit) entries.length = limit;
 
+  const grouped = groupPatterns && !matcher;
   const pairs = result.map(s => pairsOf(s.stream));
   const common = pairs[0].filter(p => pairs.every(list => list.includes(p)));
   const multi = result.length > 1;
   const out = [`${entries.length} lines from ${result.length} stream${multi ? 's' : ''}`];
-  if (common.length) out.push(`labels: {${common.join(', ')}}`);
-  if (multi) out.push(...pairs.map((list, i) => `s${i + 1}: {${list.filter(p => !common.includes(p)).join(', ')}}`));
-  out.push('');
-  for (const e of entries) out.push(`${stamp(nsToMs(e.ns))}  ${multi ? `s${e.i + 1}  ` : ''}${formatLine(e.line, maxLineLength, truncate, matcher).replace(/\n/g, '\n    ')}`);
+  // A LogQL parser can copy the entire message into a stream label.
+  const legend = [];
+  if (common.length) legend.push(`labels: {${common.join(', ')}}`);
+  if (multi) pairs.forEach((list, i) => legend.push(`s${i + 1}: {${list.filter(p => !common.includes(p)).join(', ')}}`));
+  const omitLegend = grouped && legend.reduce((n, line) => n + line.length, 0) > 4096;
+  if (omitLegend) {
+    if (common.length) out.push(cut(legend[0], 500));
+    out.push('Large stream legend omitted. Use groupPatterns=false for all labels.');
+  } else {
+    out.push(...legend);
+  }
+  const format = line => formatLine(line, maxLineLength, truncate, matcher).replace(/\n/g, '\n    ');
+  const lineFor = e => `${stamp(nsToMs(e.ns))}  ${multi ? `s${e.i + 1}  ` : ''}${format(e.line)}`;
+  if (grouped) {
+    const { groups, skipped } = groupLogs(entries, result, MAX_LINE_INPUT);
+    const coverage = partial ? 'partial range' : capped ? 'limit reached' : 'returned lines';
+    out.push('', `${groups.length} local patterns · counts for this page only (${coverage}). Use groupPatterns=false for individual lines.`);
+    if (skipped) out.push(`${skipped} oversized lines kept separate (over ${MAX_LINE_INPUT} characters).`);
+    for (const g of groups) {
+      if (g.count === 1) {
+        out.push(lineFor(g.sample));
+        continue;
+      }
+      const refs = omitLegend ? `  streams=${g.streams.size}` : multi ? '  ' + [...g.streams].map(i => `s${i + 1}`).join(',') : '';
+      out.push(`${g.count}×  ${stamp(nsToMs(g.first))} → ${stamp(nsToMs(g.last))}${refs}  ${format(g.pattern)}`);
+      if (g.pattern !== g.sample.line) out.push(`    Example: ${lineFor(g.sample)}`);
+    }
+  } else {
+    out.push('');
+    for (const entry of entries) out.push(lineFor(entry));
+  }
   if (capped) {
     const edge = entries.at(-1).ns;
     // Loki's `end` is exclusive but `start` is inclusive: going backward the next `to` must be edge + 1 ns or other
