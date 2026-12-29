@@ -7,7 +7,7 @@ function seconds(ns) {
   return (ns < 0n ? '-' : '') + digits.slice(0, -9) + (fraction ? '.' + fraction : '');
 }
 
-async function prom(ds, endpoint, params, deadline) {
+export async function prom(ds, endpoint, params, deadline) {
   const response = await grafana(`/api/datasources/proxy/uid/${encodeURIComponent(ds.uid)}/api/v1/${endpoint}`, params, deadline);
   if (response.status === 'error') throw new Error(response.error ?? 'Prometheus query failed.');
   return response;

@@ -100,7 +100,8 @@ test('prom_labels discovers metric names and sends the selector as match[]', asy
 test('PromQL range preserves boundaries, query, session, annotations from Prometheus and Explore type', async () => {
   const query = 'sum(rate(requests_total{job=~"a|b"}[1m])) + 1';
   const out = await call('prom_query', { query, ...range, link: true });
-  assert.deepEqual(last(), {
+  assert.equal(last().path, api + 'metrics/api/v1/format_query');
+  assert.deepEqual(grafana.requests.at(-2), {
     path: api + 'metrics/api/v1/query_range',
     params: { query, start: '1760000000.123', end: '1760000120.123', step: '1m' },
     cookie: 'grafana_session=good',

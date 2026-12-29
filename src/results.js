@@ -1,4 +1,3 @@
-import { exploreUrl } from './grafana.js';
 import { streams } from './loki.js';
 import { formatSeries } from './series.js';
 import { nsToMs, stamp, TZ } from './time.js';
@@ -16,12 +15,11 @@ export function notices({ partial, warnings = [], infos = [] }) {
   ];
 }
 
-export function queryText(response, ds, { start, end, step, output, from, to, query, link, instant }, logOptions) {
+export function queryText(response, ds, { start, end, step, output, instant }, logOptions) {
   const { data } = response;
   const range = instant ? `at ${stamp(nsToMs(end))}` : `${stamp(nsToMs(start))} → ${stamp(nsToMs(end))}`;
   const resolution = data.resultType === 'matrix' && output === 'summary' && step ? `  ·  step=${step}` : '';
   const head = `${data.resultType.toUpperCase()}  ·  ${ds.name}  ·  ${range} ${TZ}${resolution}`;
   const body = data.resultType === 'streams' ? streams(data.result, logOptions) : formatSeries(data, output, step);
-  const footer = link ? ['', `Explore: ${exploreUrl(ds, query, from, to, instant)}`] : [];
-  return [head, '', ...body, ...notices(response), ...footer].join('\n');
+  return [head, '', ...body, ...notices(response)].join('\n');
 }

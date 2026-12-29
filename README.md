@@ -62,7 +62,7 @@ Misconfigurations get a specific message instead of a generic failure: a redirec
 | `prom_labels` | Discover metrics with `label: "__name__"` and `contains`. Pass a metric or series selector to discover its labels and their values. |
 | `prom_query` | PromQL range or instant query, with an optional Explore link |
 | `grafana_dashboards` | List visualization IDs and titles by tab and row without running queries |
-| `grafana_panel` | Read all visible queries of one selected visualization or Explore pane |
+| `grafana_panel` | Read one selected visualization or Explore pane, with optional links and a native dashboard panel PNG |
 
 Times accept `now`, `now-30m` (units `s m h d w`), short dates (`2026-02-11` or `11/02/2026`, spanning 00:00:00.000 in `from` to 23:59:59.999 in `to` local time), ISO timestamps (without zone = local time), and epoch seconds, milliseconds or nanoseconds. Multi-day ranges exceeding Loki's `max_query_length` are transparently split into sub-windows. The default range is the last hour.
 
@@ -99,6 +99,46 @@ Next, call `grafana_panel` with the same URL and the relevant ID or a unique tit
 - All visible queries include their resolved expressions. Use `output: "summary"` for per-series statistics or `refId` to retry just one query. Use `from`, `to` or `step` to override the time settings. GrafanaNav estimates the evaluation interval from panel settings and the time range, so resolution can differ from a browser viewport.
 - Results show the underlying queries, including library panels and panels that reuse another panel. GrafanaNav reports units, thresholds, display calculations and transformations where available. It does not apply frontend transformations, evaluate conditional visibility or issue anomaly verdicts. An empty result and a failed query are reported separately.
 - The instance and sub-path must match `GRAFANA_URL`. If the link specifies `orgId`, the signed-in organization must match.
+
+### Sharing an investigation
+
+Set `link: true` on `loki_query`, `prom_query` or `grafana_panel` to get a URL pinned to the actual query interval. Dashboard links open the selected visualization with its tab and filter values. Direct queries open Explore. Grafana URLs use epoch milliseconds, so sub-millisecond boundaries are truncated. Opening a link runs a live query and late samples may change the results. Links can contain query text and filters. Share them only with authorized viewers.
+
+To revisit a point after analysis, reuse the original **absolute** `from` and `to`. Relative times such as `now` are evaluated anew on every call. For example, pass the following to `grafana_panel`.
+
+```json
+{
+  "url": "https://grafana.example.com/d/shop/traffic?dtab=Overview&var-env=prod",
+  "panel": 13,
+  "from": "2026-10-08T10:00:00Z",
+  "to": "2026-10-08T11:00:00Z",
+  "focus": { "at": "2026-10-08T10:34:00Z", "window": "10m" },
+  "reviewOnly": true,
+  "link": true,
+  "screenshot": true
+}
+```
+
+- `focus` adds a second URL covering 10:29–10:39 UTC in this example. The window defaults to ten minutes and is clipped at the original boundaries. The agent chooses the point. Focus never changes the samples or statistics returned. For instant PromQL, the point must equal `to`.
+- `reviewOnly` skips the MCP's metric and log queries on all three tools. Metadata, query formatting and image rendering may still require requests. The renderer itself reads panel data. A dashboard with no selected panel still returns only the index.
+- `screenshot` requests one 1200 × 600 light-theme PNG from Grafana's renderer. It uses the focused window if present, otherwise the original interval. The timestamp is in the accompanying text. The image is unmodified and no annotations are saved. An MCP client with image support is required to display it.
+- Only saved dashboard panels support screenshots. The image and panel link show the full Grafana visualization, including display transformations and all visible queries even when `refId` isolates a single result in the MCP. Grafana controls panel resolution. Rendering failures leave available data and links intact with a warning. The server limits PNGs to 5 MiB and keeps them in memory.
+- `focus` and `fields` imply links unless `link: false` is explicit. A review-only call defaults to a link when no screenshot is requested. Set both `link` and `screenshot` to receive both.
+
+For Loki, `fields` opens the Explore table with a timestamp and selected columns. Use field names present in the logs or extracted by the query. For example, use `loki_query` with these arguments.
+
+```json
+{
+  "query": "{app=\"shop\"} |= \"error\" | json",
+  "fields": ["level", "message", "traceId"],
+  "from": "now-15m",
+  "link": true
+}
+```
+
+Field selection only changes the viewer. Switch back to Logs for full lines. In that view, use **Set line wrap → Enable line wrapping and prettify JSON** for readable JSON. This is a browser preference. Client-side `extract` and line truncation apply only to MCP text.
+
+Explore links use the datasource's `format_query` endpoint when available and fall back to the original expression. GrafanaNav skips further formatting attempts for that datasource after a 404 or 405 until restart. The original expression always runs at the datasource. Prometheus range links include the requested step, which Grafana may adjust to the viewport.
 
 ### Metric results
 

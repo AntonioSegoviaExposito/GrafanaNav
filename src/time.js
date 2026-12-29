@@ -57,3 +57,14 @@ export function stepMs(step) {
   if (!match) return undefined;
   return Number(match[1]) * { ms: 1, s: 1000, m: 60000, h: 3600000, d: 86400000, w: 604800000 }[match[2] ?? 's'];
 }
+
+// Focus is a second, clipped viewing window. It never changes the query range.
+export function focusRange({ start, end }, focus, now) {
+  if (!focus) return;
+  const at = toNs(focus.at, { now });
+  if (at < start || at > end) throw new Error('focus.at must be within the original time range.');
+  const width = stepMs(focus.window ?? '10m');
+  if (!Number.isSafeInteger(width) || width < 2) throw new Error('Invalid focus.window. Use a duration such as 10m.');
+  const half = BigInt(width) * 500_000n;
+  return { at, start: at - half < start ? start : at - half, end: at + half > end ? end : at + half };
+}

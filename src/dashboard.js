@@ -19,14 +19,14 @@ export function parseLink(raw, base = BASE) {
     vars.get(name).push(value);
   }
   const link = {
-    vars, from: params.get('from'), to: params.get('to'), org: params.get('orgId'),
+    vars, from: params.get('from'), to: params.get('to'), org: params.get('orgId'), timezone: params.get('timezone'),
     tab: params.get('dtab'), panel: params.get('viewPanel') || params.get('editPanel') || params.get('panelId'),
   };
   if (/^explore\/?$/.test(route)) {
     const panes = params.get('panes');
     const data = panes ? JSON.parse(panes) : { left: JSON.parse(params.get('left')) };
     const panels = Object.entries(data).map(([id, pane]) => ({
-      id, title: `Explore ${id}`, type: 'explore', datasource: pane?.datasource, targets: pane?.queries, time: pane?.range,
+      id, title: `Explore ${id}`, type: 'explore', datasource: pane?.datasource, targets: pane?.queries, time: pane?.range, panelsState: pane?.panelsState,
     }));
     if (!panels.some(p => p.targets?.length)) throw new Error('Use a full Explore URL containing queries.');
     return { ...link, explore: panels };
@@ -34,7 +34,8 @@ export function parseLink(raw, base = BASE) {
   const match = /^d(?:-solo)?\/([\w-]+)(?:\/|$)/.exec(route);
   if (!match) throw new Error('Pass a Grafana /d/, /d-solo/ or /explore link.');
   if (route.startsWith('d-solo/') && !link.panel) throw new Error('Missing panelId in the solo panel URL.');
-  return { ...link, uid: match[1] };
+  const slug = route.split('/')[2];
+  return { ...link, uid: match[1], slug: /^[\w-]+$/.test(slug ?? '') ? slug : match[1] };
 }
 
 // Convert the typed v2 representation to the same panel shape as classic dashboards and library elements.
@@ -143,7 +144,8 @@ export async function openDashboard(args) {
   if (!panel && !inTab.length) throw new Error(`No panels for this selection. Available tabs: ${tabs.join(', ') || 'none'}.`);
   const time = dash.timeSettings ?? dash.time;
   return {
-    title: dash.title, settings, panels, tabs, inTab, panel, deadline, now: Date.now(),
+    title: dash.title, link, settings, panels, tabs, inTab, panel, deadline, now: Date.now(),
+    timezone: link.timezone || time?.timezone || dash.timezone || 'browser',
     from: args.from ?? link.from ?? time?.from ?? 'now-1h', to: args.to ?? link.to ?? time?.to ?? 'now',
     variables: link.vars, overrides: new Map(Object.entries(args.vars ?? {})),
     libraries: new Map(), options: new Map(), results: new Map(),

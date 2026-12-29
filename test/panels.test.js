@@ -207,6 +207,20 @@ test('a library panel can use another panel as a datasource and resolve an empty
   assert.equal(queries().at(-1).params.query, '{env="prod"} |= ""');
 });
 
+test('review links pin the selected tab and do not resolve unrelated data or dynamic labels', async () => {
+  const first = grafana.requests.length;
+  const out = await run({ panel: 3, reviewOnly: true, link: true, vars: { env: 'qa' } });
+  const address = new URL(out.split('Panel: ')[1]);
+  assert.equal(address.searchParams.get('dtab'), 'Logs');
+  assert.equal(address.searchParams.get('viewPanel'), 'panel-3');
+  assert.equal(address.searchParams.get('var-env'), 'qa');
+  assert.equal(address.searchParams.get('var-search'), '');
+  assert.deepEqual(address.searchParams.getAll('var-status'), ['500', '503']);
+  await run({ panel: 2, reviewOnly: true, link: true });
+  assert.ok(!grafana.requests.slice(first).some(r => r.path.includes('/proxy/')));
+  assert.match(await run({ url: address.href }), /env="qa"/);
+});
+
 test('classic d-solo links support collapsed rows, instant queries, and explicit errors for unsupported targets', async () => {
   const out = await run({ url: base + '/d-solo/classic/view?panelId=11' });
   assert.match(out, /Hidden row \/ Workers/);

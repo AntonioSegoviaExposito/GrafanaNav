@@ -1,8 +1,10 @@
 import { dashboardIndex, expandPanel, openDashboard, panelTitle } from './dashboard.js';
+import { focusText, panelLinks, wantsLink } from './links.js';
 import { loki, lokiRange } from './loki.js';
 import { promQuery } from './prometheus.js';
+import { screenshot } from './render.js';
 import { queryText } from './results.js';
-import { timeRange, toNs, stepMs, nsToMs } from './time.js';
+import { focusRange, timeRange, toNs, stepMs, nsToMs } from './time.js';
 import { resolveTarget } from './variables.js';
 
 function panelRange(ctx, panel, args) {
@@ -13,7 +15,9 @@ function panelRange(ctx, panel, args) {
     const relative = panel.timeFrom.startsWith('now') ? panel.timeFrom : `now-${panel.timeFrom}`;
     start = toNs(relative, { now: nsToMs(end) });
   }
-  if (panel.timeShift && !(args.from && args.to)) {
+  // A pinned review URL already contains the shifted absolute interval.
+  const pinned = !String(from).startsWith('now') && !String(to).startsWith('now');
+  if (panel.timeShift && !pinned && !(args.from && args.to)) {
     const ms = stepMs(panel.timeShift);
     if (!ms) throw new Error(`Unsupported time shift: ${panel.timeShift}`);
     const shift = BigInt(ms) * 1_000_000n;
@@ -41,8 +45,7 @@ function metadata(panel) {
   ].filter(Boolean);
 }
 
-async function runTarget(ctx, panel, target, args) {
-  const range = panelRange(ctx, panel, args);
+async function runTarget(ctx, panel, target, args, range) {
   const { ds, query, instant, step, legend } = await resolveTarget(ctx, panel, target, range, args.step);
   const opts = { ...range, step: instant ? undefined : step, instant, query, output: args.output };
   const logOptions = { limit: 100, direction: 'backward', maxLineLength: 1000 };
@@ -67,9 +70,8 @@ async function runTarget(ctx, panel, target, args) {
 }
 
 // The Dashboard datasource reuses another panel's queries, including its variable scope.
-async function readPanel(ctx, original, args, path = []) {
-  if (path.includes(original.id)) throw new Error('Circular dashboard panel reference.');
-  const panel = await expandPanel(ctx, original);
+async function readPanel(ctx, panel, args, range, path = []) {
+  if (path.includes(panel.id)) throw new Error('Circular dashboard panel reference.');
   const lines = metadata(panel);
   const targets = (panel.targets ?? []).filter(t => !t.hide && (!args.refId || t.refId === args.refId));
   if (!targets.length && args.refId) throw new Error(`No visible query with refId "${args.refId}".`);
@@ -82,9 +84,11 @@ async function readPanel(ctx, original, args, path = []) {
       if (ds?.uid === '-- Dashboard --' || ds === '-- Dashboard --') {
         const source = ctx.panels.find(p => String(p.id) === String(target.panelId));
         if (!source) throw new Error(`Referenced panel #${target.panelId} not found.`);
-        lines.push(`${ref} uses data from ${await readPanel(ctx, source, { ...args, refId: undefined }, [...path, panel.id])}`);
+        const expanded = await expandPanel(ctx, source);
+        const sourceRange = panelRange(ctx, expanded, args);
+        lines.push(`${ref} uses data from ${await readPanel(ctx, expanded, { ...args, refId: undefined }, sourceRange, [...path, panel.id])}`);
       } else {
-        lines.push(`${ref}  ${await runTarget(ctx, panel, target, args)}`);
+        lines.push(`${ref}  ${await runTarget(ctx, panel, target, args, range)}`);
       }
     } catch (err) {
       lines.push(`${ref}  ERR ${err.message}`);
@@ -96,6 +100,27 @@ async function readPanel(ctx, original, args, path = []) {
 export async function queryPanel(args) {
   const ctx = await openDashboard(args);
   if (!ctx.panel) return dashboardIndex(ctx);
-  const header = `${ctx.title}  ·  raw query results before display calculations`;
-  return `${header}\n\n${await readPanel(ctx, ctx.panel, args)}`;
+  const panel = await expandPanel(ctx, ctx.panel);
+  const range = panelRange(ctx, panel, args);
+  const focus = focusRange(range, args.focus, ctx.now);
+  const link = wantsLink(args);
+  const lines = [];
+  if (args.reviewOnly) {
+    if (!link && !args.screenshot) throw new Error('Request a link or screenshot for reviewOnly.');
+    lines.push(panelTitle(panel));
+  } else {
+    lines.push(`${ctx.title}  ·  raw query results before display calculations`, await readPanel(ctx, panel, args, range));
+  }
+  if (link) lines.push(panelLinks(ctx, panel, range, focus));
+  else if (focus && args.screenshot) lines.push(focusText(focus));
+  if (args.screenshot) {
+    try {
+      const image = await screenshot(ctx, panel, focus ?? range);
+      return [{ type: 'text', text: lines.join('\n\n') }, image];
+    } catch (err) {
+      if (args.reviewOnly && !link) throw err;
+      lines.push(`Warning: Screenshot unavailable. ${err.message}`);
+    }
+  }
+  return lines.join('\n\n');
 }

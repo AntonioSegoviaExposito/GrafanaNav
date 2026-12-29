@@ -3,7 +3,6 @@ import { setTimeout as delay } from 'timers/promises';
 import { mkdir, readFile, rename, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import { toNs } from './time.js';
 import { BROWSERS, firefoxCookie, pathMatches } from './firefox.js';
 
 export const BASE = (process.env.GRAFANA_URL ?? '').trim().replace(/\/+$/, '');
@@ -113,12 +112,12 @@ function enqueue(task) {
 }
 
 // `deadline` (epoch ms) bounds a whole tool call; calls that do not pass one get a fresh deadline.
-export function grafana(path, params, deadline = Date.now() + callTimeoutMs()) {
+export function grafana(path, params, deadline = Date.now() + callTimeoutMs(), readImage) {
   // fetch (and reading the body) aborts with a TimeoutError / AbortError: say which limit was hit.
-  return enqueue(() => grafanaRequest(path, params, deadline).catch((err) => { throw timeoutError(err, deadline); }));
+  return enqueue(() => grafanaRequest(path, params, deadline, readImage).catch((err) => { throw timeoutError(err, deadline); }));
 }
 
-async function grafanaRequest(path, params, deadline) {
+async function grafanaRequest(path, params, deadline, readImage) {
   if (!BASE) throw new Error('GRAFANA_URL is not set: start the server with GRAFANA_URL set to the Grafana address you open in the browser, e.g. https://grafana.example.com');
   const url = `${BASE}${path}${params ? `?${new URLSearchParams(params)}` : ''}`;
   session ??= await load('session.json', null);
@@ -128,7 +127,7 @@ async function grafanaRequest(path, params, deadline) {
     fresh = true;
   }
   for (let attempt = 0; ;) {
-    const res = await fetch(url, { headers: { Cookie: session.cookie, Accept: 'application/json' }, redirect: 'manual', signal: requestSignal(deadline) });
+    const res = await fetch(url, { headers: { Cookie: session.cookie, Accept: readImage ? 'image/png' : 'application/json' }, redirect: 'manual', signal: requestSignal(deadline) });
     if (res.status === 401 || (res.status >= 300 && res.status < 400)) {
       const redirect = res.status === 401 ? null : redirectInfo(res, url);
       if (redirect?.kind === 'address') {
@@ -143,6 +142,17 @@ async function grafanaRequest(path, params, deadline) {
       await res.body?.cancel();
       await delay(RETRY_DELAYS_MS[attempt++]);
       continue;
+    }
+    if (readImage) {
+      const type = res.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+      if (res.ok && type === 'image/png') return readImage(res);
+      await res.body?.cancel();
+      if (res.ok && type === 'text/html' && !fresh) {
+        await refreshSession();
+        fresh = true;
+        continue;
+      }
+      throw new Error(`Grafana renderer returned HTTP ${res.status} (${type || 'no content type'}), expected image/png.`);
     }
     const body = await res.text();
     if (!res.ok) throw new Error(`HTTP ${res.status}: ${errorText(body)}${res.status === 403 ? `.${forbiddenHint(path)}` : ''}`);
@@ -170,12 +180,12 @@ export const PROM = { type: 'prometheus', name: 'Prometheus', prefix: 'prom', en
 const CATALOG = 'datasources-v2.json';
 
 export async function frontendSettings(deadline) {
-  const { datasources, defaultDatasource, namespace } = await grafana('/api/frontend/settings', undefined, deadline);
+  const { datasources, defaultDatasource, namespace, rendererAvailable } = await grafana('/api/frontend/settings', undefined, deadline);
   const list = Object.values(datasources ?? {})
     .filter(d => d.uid && (d.type === LOKI.type || d.type === PROM.type))
     .map(({ type, name, uid, isDefault, jsonData }) => ({ type, name, uid, isDefault: Boolean(isDefault), timeInterval: jsonData?.timeInterval }))
     .sort((a, b) => a.name.localeCompare(b.name));
-  return { list, defaultDatasource, namespace };
+  return { list, defaultDatasource, namespace, rendererAvailable };
 }
 
 async function fetchCatalog() {
@@ -216,18 +226,4 @@ export async function datasource(source, name) {
   const names = list.map(d => `${d.name} (uid ${d.uid})`).join(', ');
   if (wanted) throw new Error(`no ${source.name} datasource "${wanted}". Available: ${names}`);
   throw new Error(`several ${source.name} datasources and none is the default: pass \`datasource\` (name or uid) or start the server with ${source.env}. Available: ${names}`);
-}
-
-// Grafana Explore link; relative times stay relative.
-export function exploreUrl(ds, expr, from, to, instant = false) {
-  const range = (v, endOfDay) => (/^now/.test(String(v).trim()) ? String(v).trim() : String(toNs(v, { endOfDay }) / 1_000_000n));
-  const mode = ds.type === PROM.type ? { instant, range: !instant } : { queryType: 'range' };
-  const panes = {
-    a: {
-      datasource: ds.uid,
-      queries: [{ refId: 'A', expr, ...mode, datasource: { type: ds.type, uid: ds.uid }, editorMode: 'code' }],
-      range: { from: range(from, false), to: range(to, true) },
-    },
-  };
-  return `${BASE}/explore?schemaVersion=1&panes=${encodeURIComponent(JSON.stringify(panes))}`;
 }
