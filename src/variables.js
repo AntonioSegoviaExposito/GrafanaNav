@@ -27,32 +27,49 @@ function source(settings, type, uid) {
 
 // A query variable's All selection may have no saved options. Resolve simple label_values
 // variables against the same source and range. Never silently broaden a missing filter.
-async function allOptions(v, expand, ctx, range) {
+export function variableQuery(v) {
+  return v.query?.spec?.query ?? v.query?.query ?? v.query ?? v.definition;
+}
+
+export function currentValue(ctx, v) {
+  const param = v.skipUrlSync ? undefined : ctx.variables.get(v.name);
+  const saved = v.current?.value ?? v.value ?? (v.type === 'constant' ? variableQuery(v) : undefined);
+  return ctx.overrides.get(v.name) ?? param ?? saved;
+}
+
+export async function labelOptions(v, expand, ctx, range, required = false) {
   const options = (v.options ?? []).map(o => o.value).filter(x => x != null && x !== '$__all');
-  const q = v.query?.spec?.query ?? v.query?.query ?? v.query;
-  const match = typeof q === 'string' && /^label_values\((.*),\s*(\w+)\s*\)$/s.exec(q);
+  const q = variableQuery(v);
+  const match = typeof q === 'string' && /^label_values\((.*),\s*([^,\s()]+)\s*\)$/s.exec(q);
   if (!match || v.regex) {
+    if (required) throw new Error(v.regex ? `Unsupported regex ${v.regex}.` : 'Expected label_values(selector, label).');
     if (options.length) return options;
     throw new Error(`No options for ${v.name}=All. Pass specific values in vars.`);
   }
+  const label = await expand(match[2]);
+  if (!/^[a-zA-Z_]\w*$/.test(label)) throw new Error(`Invalid label name for ${v.name}.`);
   const selector = await expand(match[1]);
+  if (!selector.trim()) throw new Error(`Empty selector for ${v.name}.`);
   const ref = v.query?.datasource ?? v.datasource;
-  const ds = source(ctx.settings, v.query?.group ?? ref?.type, ref?.name ?? ref?.uid ?? (typeof ref === 'string' ? ref : undefined));
-  const key = JSON.stringify([ds.uid, selector, match[2], String(range.start), String(range.end)]);
+  const uid = ref?.name ?? ref?.uid ?? (typeof ref === 'string' ? ref : undefined);
+  const ds = source(ctx.settings, v.query?.group ?? ref?.type, uid && await expand(uid));
+  const key = JSON.stringify([ds.uid, selector, label, String(range.start), String(range.end)]);
   if (!ctx.options.has(key)) {
     const labels = ds.type === 'loki' ? lokiLabels : promLabels;
-    const response = await labels(ds, `label/${match[2]}/values`, { ...range, query: selector }, ctx.deadline);
-    if (response.partial || !response.data?.length) throw new Error(`Cannot resolve all options for ${v.name}. Pass vars explicitly.`);
+    const response = await labels(ds, `label/${label}/values`, { ...range, query: selector }, ctx.deadline);
+    if (response.partial || !Array.isArray(response.data)) throw new Error(`Cannot resolve all options for ${v.name}. Pass vars explicitly.`);
     ctx.options.set(key, response.data);
   }
-  return ctx.options.get(key);
+  const values = ctx.options.get(key);
+  if (!required && !values.length) throw new Error(`Cannot resolve all options for ${v.name}. Pass vars explicitly.`);
+  return values;
 }
 
 const duration = ms => ms % 1000 ? `${ms}ms` : `${ms / 1000}s`;
-const tokens = /\$\{([\w.-]+)(?::([^}]+))?\}|\$([a-zA-Z_]\w*)|\[\[([\w.-]+)(?::([^\]]+))?\]\]/g;
+export const tokens = /\$\{([\w.-]+)(?::([^}]+))?\}|\$([a-zA-Z_]\w*)|\[\[([\w.-]+)(?::([^\]]+))?\]\]/g;
 
-export async function resolveTarget(ctx, panel, target, range, step) {
-  const definitions = new Map((panel.variables ?? []).map(v => [v.name, v]));
+export function variableResolver(ctx, variables, range, allowLookups = true) {
+  const definitions = new Map((variables ?? []).map(v => [v.name, v]));
   const length = nsToMs(range.end - range.start);
   const builtins = new Map(Object.entries({
     __from: nsToMs(range.start), __to: nsToMs(range.end),
@@ -72,14 +89,14 @@ export async function resolveTarget(ctx, panel, target, range, step) {
       }
       if (parents.includes(name)) throw new Error(`Circular variable reference ${name}.`);
       const def = definitions.get(name) ?? { name };
-      const param = def.skipUrlSync ? undefined : ctx.variables.get(name);
-      const value = ctx.overrides.get(name) ?? param ?? def.current?.value ?? def.value;
+      const value = currentValue(ctx, def);
       if (value == null) throw new Error(`Unresolved variable $${name}. Supply it in vars.`);
       const selected = Array.isArray(value) ? value : [value];
       const nested = s => expand(s, [...parents, name]);
       if (selected.includes('$__all') || (def.includeAll && selected.includes('All'))) {
         if (def.allValue) out += await nested(def.allValue);
-        else out += format(await allOptions(def, nested, ctx, range), def, fmt);
+        else if (!allowLookups) throw new Error(`Supply ${name} in vars to resolve All without another lookup.`);
+        else out += format(await labelOptions(def, nested, ctx, range), def, fmt);
       } else {
         if (!selected.length) throw new Error(`Empty selection for $${name}.`);
         out += format(selected, def, fmt);
@@ -88,6 +105,11 @@ export async function resolveTarget(ctx, panel, target, range, step) {
     return out + text.slice(cursor);
   }
 
+  return { expand, builtins, length };
+}
+
+export async function resolveTarget(ctx, panel, target, range, step) {
+  const { expand, builtins, length } = variableResolver(ctx, panel.variables, range);
   const ref = target.datasource ?? panel.datasource;
   const uid = typeof ref === 'string' ? ref : ref?.uid;
   const ds = source(ctx.settings, ref?.type, uid && await expand(uid));

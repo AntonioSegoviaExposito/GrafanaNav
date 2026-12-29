@@ -26,6 +26,18 @@ before(async () => {
       return json(res, { data: { resultType: 'vector', result: [{ metric: { job: 'shop' }, value: [1760000120.123, '1'] }] } });
     }
     if (pathname.endsWith('/query_range')) {
+      const q = searchParams.get('query');
+      if (q === 'logs') return json(res, { data: { resultType: 'streams', result: [] } });
+      if (q === 'changes' || q === 'slow') {
+        const t = Number(searchParams.get('start'));
+        if (t === 1759913600.123) {
+          if (q === 'slow') return;
+          return json(res, { error: 'outside retention' }, 500);
+        }
+        return json(res, { data: { resultType: 'matrix', result: [
+          { metric: { job: t === 1760000000.123 ? 'new' : 'old' }, values: [[t, '4']] },
+        ] } });
+      }
       if (pathname.includes('/loki/') && searchParams.get('step') === '1h') {
         const start = BigInt(searchParams.get('start'));
         const end = BigInt(searchParams.get('end'));
@@ -173,4 +185,79 @@ test('wrong sources, bad ranges and Prometheus failures return actionable MCP er
     assert.equal(result.isError, true);
     assert.match(text(result), why);
   }
+});
+
+test('comparison blocks retain standalone output, explicit step and precise boundaries', async () => {
+  for (const name of ['prom_query', 'loki_query']) {
+    for (const output of ['summary', 'compact']) {
+      const args = { ...range, query: 'metric', output };
+      const before = grafana.requests.length;
+      const out = await call(name, { ...args, compare: ['1d', '7d'] });
+      const requests = grafana.requests.slice(before).filter(r => r.path.endsWith('/query_range'));
+      assert.equal(requests.length, 3);
+      for (const [i, days] of [0, 1, 7].entries()) {
+        const from = String(Number(range.from) - days * 86400000);
+        const to = String(Number(range.to) - days * 86400000);
+        const standalone = await call(name, { ...args, from, to });
+        const label = days ? '-' + days + 'd' : 'base';
+        assert.ok(out.includes(`[${label}] ${new Date(+from).toISOString()} → ${new Date(+to).toISOString()}\n${standalone}`));
+        assert.deepEqual(requests[i].params, last().params);
+      }
+    }
+  }
+});
+
+test('relative ranges share one clock and step, instant comparisons keep ns and pin links to base', async () => {
+  const args = { query: 'up', compare: ['1h', '1d', '7d'] };
+  await call('prom_query', args);
+  const windows = grafana.requests.slice(-4).map(r => r.params);
+  for (const [i, delta] of [0, 3600, 86400, 604800].entries()) {
+    assert.equal(+windows[0].start - +windows[i].start, delta);
+    assert.equal(+windows[i].end - +windows[i].start, 3600);
+    assert.equal(windows[i].step, windows[0].step);
+  }
+  const out = await call('prom_query', { ...args, instant: true, link: true, to: '1760000120123456789' });
+  const times = grafana.requests.filter(r => r.path.endsWith('/query')).slice(-4).map(r => r.params.time);
+  assert.deepEqual(times, ['1760000120.123456789', '1759996520.123456789', '1759913720.123456789', '1759395320.123456789']);
+  assert.match(out, /\[-7d\] at .*\.123456789Z/);
+  assert.equal(pane(out).range.to, '1760000120123');
+});
+
+test('failed comparisons preserve both successful windows and report absent label sets', async () => {
+  const out = await call('prom_query', { ...range, query: 'changes', compare: ['1d', '7d'] });
+  assert.match(out, /\[base\][^]*\{job="new"\}  \[4\]\nAbsent: \{job="old"\}/);
+  assert.match(out, /\[-1d\].*\nERR HTTP 500: outside retention\n\n\[-7d\]/);
+  assert.match(out, /\{job="old"\}  \[4\]\nAbsent: \{job="new"\}/);
+});
+
+test('all comparisons share a deadline and never send the remaining queries after timeout', async () => {
+  const other = await startServer({ ...env, GRAFANA_CALL_TIMEOUT_MS: '300' });
+  try {
+    const before = grafana.requests.length;
+    const out = await call('prom_query', { ...range, query: 'slow', compare: ['1d', '7d'] }, other);
+    assert.match(out, /\[base\][^]*\[4\][^]*\[-1d\][^]*deadline[^]*\[-7d\][^]*deadline/);
+    assert.equal(grafana.requests.slice(before).filter(r => r.path.endsWith('query_range')).length, 2);
+  } finally {
+    await other.close();
+  }
+});
+
+test('invalid offsets are rejected before any HTTP call, log streams stop after base', async () => {
+  const before = grafana.requests.length;
+  for (const compare of [[], ['0d'], ['-1d'], ['abc'], ['1w', '7d'], [''], ['1s', '2h', '3m', '4s']]) {
+    const result = await client.callTool({ name: 'prom_query', arguments: { query: 'up', compare } });
+    assert.equal(result.isError, true);
+    assert.match(text(result), /^ERR .*compare/);
+  }
+  assert.equal(grafana.requests.length, before);
+  const result = await client.callTool({ name: 'loki_query', arguments: { query: 'logs', compare: ['1h'] } });
+  assert.equal(result.isError, true);
+  assert.match(text(result), /metric query/);
+  assert.equal(grafana.requests.slice(before).filter(r => r.path.endsWith('/query_range')).length, 1);
+});
+
+test('offsets across the epoch preserve the sign of fractional Prometheus seconds', async () => {
+  const out = await call('prom_query', { query: 'up', to: '1970-01-01T00:00:00.500Z', instant: true, compare: ['1s'] });
+  assert.equal(last().params.time, '-0.5');
+  assert.match(out, /\[-1s\] at 1969-12-31T23:59:59.500Z/);
 });

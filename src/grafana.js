@@ -154,7 +154,7 @@ async function grafanaRequest(path, params, deadline, { readImage, post, readRaw
     }
     if ((res.status === 403 || res.status === 429) && attempt < RETRY_DELAYS_MS.length) {
       await res.body?.cancel();
-      await delay(RETRY_DELAYS_MS[attempt++]);
+      await delay(Math.min(RETRY_DELAYS_MS[attempt++], Math.max(0, deadline - Date.now())));
       continue;
     }
     if (readImage) {
@@ -208,19 +208,19 @@ export async function frontendSettings(deadline) {
   return { sources, list, defaultDatasource, namespace, rendererAvailable };
 }
 
-async function fetchCatalog() {
-  const { list } = await frontendSettings();
+async function fetchCatalog(deadline) {
+  const { list } = await frontendSettings(deadline);
   await save(CATALOG, { savedAt: Date.now(), list });
   return list;
 }
 
 let loading;
-async function catalog(refresh = false) {
+async function catalog(refresh = false, deadline) {
   if (!refresh) {
     const cached = await load(CATALOG, null);
     if (cached && Date.now() - cached.savedAt < DATASOURCES_TTL) return cached.list;
   }
-  loading ??= fetchCatalog().finally(() => { loading = undefined; });
+  loading ??= fetchCatalog(deadline).finally(() => { loading = undefined; });
   return loading;
 }
 
@@ -235,11 +235,11 @@ export async function listDatasources(source) {
   return list.map(d => ({ ...d, used: d === used }));
 }
 
-export async function datasource(source, name) {
+export async function datasource(source, name, deadline) {
   const wanted = name?.trim() || process.env[source.env]?.trim();
   const matches = d => d.type === source.type;
-  let list = (await catalog()).filter(matches);
-  if (wanted && !pick(list, wanted)) list = (await catalog(true)).filter(matches);
+  let list = (await catalog(false, deadline)).filter(matches);
+  if (wanted && !pick(list, wanted)) list = (await catalog(true, deadline)).filter(matches);
   const hit = pick(list, wanted);
   if (hit) return hit;
   if (!list.length) throw new Error(`this Grafana has no ${source.name} datasource the signed-in user can read.`);

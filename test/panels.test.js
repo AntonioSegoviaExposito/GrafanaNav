@@ -286,3 +286,18 @@ test('foreign links, path lookalikes, wrong org and ambiguous panel selections f
   }
   assert.ok(!grafana.requests.slice(count).some(r => r.path.includes('/proxy/')));
 });
+
+test('compare shifts every visible metric target and only reads base logs', async () => {
+  const before = queries().length;
+  const args = { panel: 6, from: '1760000000', to: '1760000120', output: 'summary' };
+  const out = await run({ ...args, compare: ['1d', '1w'] });
+  assert.equal(queries().length, before + 6);
+  for (const [i, delta] of [0, 86400, 604800].entries()) {
+    const single = await run({ ...args, from: String(1760000000 - delta), to: String(1760000120 - delta) });
+    for (const row of single.split('\n').filter(line => line.startsWith('{status='))) assert.ok(out.includes(row));
+    assert.equal(queries()[before + i].params.start, String(1760000000 - delta));
+  }
+  const n = queries().length;
+  assert.match(await run({ panel: 3, compare: ['1d'] }), /test line[^]*Warning: compare skipped/);
+  assert.equal(queries().length, n + 1);
+});

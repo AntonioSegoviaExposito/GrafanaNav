@@ -1,10 +1,10 @@
 # TODO de GrafanaNav
 
-El agente decide qué investigar y cómo interpretar los resultados. El MCP facilita el descubrimiento progresivo y devuelve evidencias verificables. Los parámetros de este documento son propuestas pendientes de implementación.
+El agente decide qué investigar y cómo interpretar los resultados. El MCP facilita el descubrimiento progresivo y devuelve evidencias verificables. Las tareas marcadas están implementadas y documentadas en el [README](README.md).
 
 ## Prioridad alta
 
-### [ ] Comparaciones temporales
+### [x] Comparaciones temporales
 
 Comparar una métrica con periodos anteriores para distinguir un pico puntual de un patrón habitual. Añadir `compare: ["1d", "7d"]` a las consultas de métricas de `prom_query`, `loki_query` y `grafana_panel`. Cada desplazamiento se aplica al intervalo original.
 
@@ -12,7 +12,7 @@ Comparar una métrica con periodos anteriores para distinguir un pico puntual de
 - Conservar `compact` por defecto y admitir `summary` para comparar medias, máximos, percentiles y dispersión con poco contexto. Identificar cada ventana por sus fechas absolutas y cada serie por sus etiquetas.
 - **Verificación.** Comparar cada ventana con una llamada independiente a las mismas horas. Probar series ausentes y fallos parciales sin convertirlos en ceros. Sin `compare`, preservar la respuesta actual.
 
-### [ ] Descubrimiento de variables de dashboards
+### [x] Descubrimiento de variables de dashboards
 
 Permitir que el agente reproduzca la selección de los desplegables de Grafana aunque solo conozca el UID del dashboard.
 
@@ -20,7 +20,7 @@ Permitir que el agente reproduzca la selección de los desplegables de Grafana a
 - Con `variable: "pod"` y `vars`, resolver únicamente las opciones solicitadas según los filtros previos y el rango temporal. Reutilizar `src/variables.js` y distinguir las variables del dashboard, la pestaña y la fila.
 - **Verificación.** Contrastar dos selecciones encadenadas con Grafana y usar el resultado en `grafana_panel`. Si una variable no se puede resolver, identificarla sin ampliar el filtro.
 
-### [ ] Anotaciones ya configuradas en Inditex
+### [x] Anotaciones ya configuradas en Inditex
 
 Añadir a `grafana_dashboards` la opción `annotations: true` para consultar eventos del dashboard durante el intervalo investigado. Limitar el alcance a las configuraciones habilitadas que ya existen en Inditex.
 

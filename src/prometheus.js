@@ -2,6 +2,7 @@ import { grafana } from './grafana.js';
 
 // Prometheus expects epoch seconds. Keep sub-second boundaries without converting ns to a float.
 function seconds(ns) {
+  if (ns < 0n) return '-' + seconds(-ns);
   const digits = (ns < 0n ? -ns : ns).toString().padStart(10, '0');
   const fraction = digits.slice(-9).replace(/0+$/, '');
   return (ns < 0n ? '-' : '') + digits.slice(0, -9) + (fraction ? '.' + fraction : '');

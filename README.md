@@ -65,7 +65,7 @@ Misconfigurations get a specific message instead of a generic failure: a redirec
 | `prom_query` | PromQL range or instant query, with an optional Explore link |
 | `grafana_datasources` | Discover all visible sources by name, UID and plugin type |
 | `grafana_query` | Send a raw plugin query through Grafana and receive its original response |
-| `grafana_dashboards` | Browse folders, search by title or tag and open a dashboard by UID or URL to list visualizations |
+| `grafana_dashboards` | Browse folders, search by title or tag and open a dashboard by UID or URL to list visualizations, inspect variables or read annotations |
 | `grafana_panel` | Inspect saved queries or read one visualization or Explore pane, with optional links and a native dashboard panel PNG |
 
 Times accept `now`, `now-30m` (units `s m h d w`), short dates (`2026-02-11` or `11/02/2026`, spanning 00:00:00.000 in `from` to 23:59:59.999 in `to` local time), ISO timestamps (without zone = local time), and epoch seconds, milliseconds or nanoseconds. Multi-day ranges exceeding Loki's `max_query_length` are transparently split into sub-windows. The default range is the last hour.
@@ -113,6 +113,22 @@ Use `grafana_dashboards` for each step. Browsing and searching return only names
 Use a folder UID or a unique name fragment. A slash can be part of a folder name. Ambiguous names return candidates and their parent folders. To descend another level, pass a child's UID as `folder`. Search covers titles and tags only. A name match alone does not establish which team owns a dashboard.
 
 Browse and search return up to 100 entries per page. Counts apply to the current page. When more results are available, repeat the same filters with the indicated `page`. To open a dashboard, start a new call with its `uid` or `url`, optionally adding `tab` or `panel`. Use the original URL when you have time or variable selections to preserve.
+
+### Dashboard filters and annotations
+
+Pass a dashboard `uid` or `url` to `grafana_dashboards` with **one** of these options. An ordinary index request still returns only visualization titles and IDs.
+
+| Example | Result |
+|---------|--------|
+| `{"uid":"shop","variables":true}` | Variable names, types, scopes, current selections, dependencies and selection flags. No datasource calls. |
+| `{"uid":"shop","variable":"namespace","vars":{"env":"prod"}}` | Options for one dropdown, given the selected environment |
+| `{"uid":"shop","variable":"pod","vars":{"env":"prod","namespace":"web"}}` | Pod values to pass directly in `grafana_panel.vars` |
+| `{"uid":"shop","annotations":true,"panel":13,"from":"now-6h","vars":{"env":"prod"}}` | Saved event markers applicable to this visualization during the last six hours |
+
+- Supply `tab` or `panel` to narrow the scope. Explicit `vars` override URL values, which take precedence over saved selections. For option and annotation queries, explicit `from` and `to` override URL times and otherwise default to the last hour. Pass the same time range and selections to the panel when comparing results.
+- Variable metadata omits saved option lists. A lookup returns up to 500 values with `total` and `truncated`. Large variable responses use the same 32 KiB temporary-file handling as inspection. Custom, constant, interval and datasource variables use local metadata. Datasource names support literal filters with optional anchors or a trailing `.*`.
+- A query variable can use Prometheus or Loki `label_values(selector, label)`. Select dependencies explicitly if All would require loading another dropdown. Unsupported queries and complex regex filters produce a diagnostic with the variable name and saved query.
+- Annotations come from enabled native Grafana and Prometheus definitions. A hidden control can still be enabled. Positive samples within one evaluation step of each other form a region per series. `useValueForTime` reads timestamps in milliseconds. The source line includes the evaluation step because automatic resolution can differ from the browser. The response lists up to 200 events within a 24,000-byte event budget and reports limits, unsupported sources and individual failures. No markers are written.
 
 ### Reviewing a dashboard
 
@@ -188,6 +204,24 @@ Field selection only changes the viewer. Switch back to Logs for full lines. In 
 
 Explore links use the datasource's `format_query` endpoint when available and fall back to the original expression. GrafanaNav skips further formatting attempts for that datasource after a 404 or 405 until restart. The original expression always runs at the datasource. Prometheus range links include the requested step, which Grafana may adjust to the viewport.
 
+### Comparing metric windows
+
+Add `compare` to `prom_query`, metric `loki_query` or `grafana_panel`. For example, to compare the last hour with the corresponding windows one and seven days earlier, call `prom_query` with
+
+```json
+{
+  "query": "sum by (status) (rate(http_requests_total[5m]))",
+  "from": "now-1h",
+  "to": "now",
+  "compare": ["1d", "7d"],
+  "output": "summary"
+}
+```
+
+Each offset is subtracted from the original interval using one clock. Pass one to three distinct positive integer durations in `s`, `m`, `h`, `d` or `w`. A day is exactly 24 hours, including across daylight saving changes. Instant queries shift only the evaluation time. Explicit steps are shared across windows. Panel time macros and range-dependent options are evaluated for each window with the same selections.
+
+Each section identifies its UTC window, series labels, warnings and any missing series. A failed historical request has its own error and leaves successful results intact. The calls run serially under one shared deadline. Links and screenshots refer to the base window. Inspection and review-only modes skip comparisons. Direct log streams reject `compare`. Logs in a mixed panel appear only once with a warning.
+
 ### Metric results
 
 `prom_query`, `loki_query` and `grafana_panel` accept `output`. It only changes how metric samples are displayed. Log lines keep their usual format.
@@ -212,7 +246,7 @@ start=2026-10-08T10:00:00.000Z  step=300s  points=4
 {job="orders"}  [0,null,2,4]
 ```
 
-**`output: "summary"`** returns statistics for each series over the selected time range. To compare periods, repeat the call with different `from` and `to` values and the same `step`.
+**`output: "summary"`** returns statistics for each series over the selected time range. Use `compare` to request several periods together.
 
 - `first` and `last` follow time order. `max` includes the time of its first occurrence. `points` counts finite numbers. Non-finite values and native histograms are counted separately. When a regular grid can be established, `missing` counts absent slots between the earliest and latest observed timestamps on the page.
 - `stddev` is the population standard deviation. The median and p90, p95 and p99 use linear interpolation at rank `(n - 1) × p` in the sorted samples, with zero-based ranks. These are percentiles of sampled values. For request latency percentiles, query the appropriate histogram in PromQL.

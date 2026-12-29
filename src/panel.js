@@ -4,8 +4,8 @@ import { focusText, panelLinks, wantsLink } from './links.js';
 import { loki, lokiRange } from './loki.js';
 import { promQuery } from './prometheus.js';
 import { screenshot } from './render.js';
-import { queryText } from './results.js';
-import { focusRange, timeRange, toNs, stepMs, nsToMs } from './time.js';
+import { queryText, queryWindows } from './results.js';
+import { comparisonOffsets, focusRange, timeRange, toNs, stepMs, nsToMs } from './time.js';
 import { resolveTarget } from './variables.js';
 
 function panelRange(ctx, panel, args) {
@@ -63,11 +63,12 @@ async function runTarget(ctx, panel, target, args, range) {
     }
     ctx.results.set(key, response);
   }
-  return [
+  const text = [
     `${ds.type} query: ${query}`,
     legend && legend !== '__auto' && `Legend: ${legend}`,
     queryText(response, ds, opts, logOptions),
   ].filter(Boolean).join('\n');
+  return { response, instant, text };
 }
 
 // The Dashboard datasource reuses another panel's queries, including its variable scope.
@@ -89,7 +90,7 @@ async function readPanel(ctx, panel, args, range, path = []) {
         const sourceRange = panelRange(ctx, expanded, args);
         lines.push(`${ref} uses data from ${await readPanel(ctx, expanded, { ...args, refId: undefined }, sourceRange, [...path, panel.id])}`);
       } else {
-        lines.push(`${ref}  ${await runTarget(ctx, panel, target, args, range)}`);
+        lines.push(`${ref}  ${await queryWindows(range, args.offsets, window => runTarget(ctx, panel, target, args, window), true)}`);
       }
     } catch (err) {
       lines.push(`${ref}  ERR ${err.message}`);
@@ -99,6 +100,7 @@ async function readPanel(ctx, panel, args, range, path = []) {
 }
 
 export async function queryPanel(args) {
+  const offsets = comparisonOffsets(args.compare);
   const ctx = await openDashboard(args);
   if (!ctx.panel) return dashboardIndex(ctx);
   const panel = await expandPanel(ctx, ctx.panel);
@@ -118,7 +120,7 @@ export async function queryPanel(args) {
     if (!link && !args.screenshot) throw new Error('Request a link or screenshot for reviewOnly.');
     lines.push(panelTitle(panel));
   } else {
-    lines.push(`${ctx.title}  ·  raw query results before display calculations`, await readPanel(ctx, panel, args, range));
+    lines.push(`${ctx.title}  ·  raw query results before display calculations`, await readPanel(ctx, panel, { ...args, offsets }, range));
   }
   if (link) lines.push(panelLinks(ctx, panel, range, focus));
   else if (focus && args.screenshot) lines.push(focusText(focus));

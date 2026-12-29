@@ -8,8 +8,10 @@ function samples(s) {
   return histograms.length ? [...values, ...histograms].sort(([a], [b]) => a - b) : values;
 }
 
-function labels(metric) {
-  return '{' + Object.entries(metric).map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', ') + '}';
+export function labels(metric, sorted = false) {
+  const entries = Object.entries(metric);
+  if (sorted) entries.sort(([a], [b]) => a.localeCompare(b));
+  return '{' + entries.map(([k, v]) => `${k}=${JSON.stringify(v)}`).join(', ') + '}';
 }
 
 const valueText = v => typeof v === 'string' ? v : JSON.stringify(v);

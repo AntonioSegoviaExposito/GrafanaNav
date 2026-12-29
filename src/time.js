@@ -68,3 +68,22 @@ export function focusRange({ start, end }, focus, now) {
   const half = BigInt(width) * 500_000n;
   return { at, start: at - half < start ? start : at - half, end: at + half > end ? end : at + half };
 }
+
+// Offsets are elapsed durations, even across daylight saving changes.
+export function comparisonOffsets(compare) {
+  if (!compare) return;
+  if (!compare.length || compare.length > 3) throw new Error('compare needs 1 to 3 distinct positive offsets.');
+  const seen = new Set();
+  return compare.map(value => {
+    const m = /^(\d{1,13})([smhdw])$/.exec(value);
+    const seconds = m && Number(m[1]) * UNIT_S[m[2]];
+    if (!seconds || seconds > 8640000000000) throw new Error(`Invalid compare offset "${value}". Use a positive duration like 1d or 7d.`);
+    if (seen.has(seconds)) throw new Error(`Duplicate compare offset "${value}".`);
+    seen.add(seconds);
+    return { label: '-' + value, ns: BigInt(seconds) * 1_000_000_000n };
+  });
+}
+
+export function shiftRange({ start, end }, ns) {
+  return { start: start - ns, end: end - ns };
+}

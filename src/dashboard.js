@@ -1,5 +1,8 @@
 import { BASE, callTimeoutMs, frontendSettings, grafana } from './grafana.js';
 import { searchDashboards } from './search.js';
+import { dashboardAnnotations } from './annotations.js';
+import { dashboardVariables } from './discovery.js';
+import { timeRange } from './time.js';
 
 // Parse links locally. Only fixed API routes under GRAFANA_URL may use the browser session.
 export function parseLink(raw, base = BASE) {
@@ -53,17 +56,27 @@ function panelV2(element) {
   };
 }
 
-function layoutPanels(dash) {
+// Keep inherited values for expansion, but list each definition only once.
+function scope(scopes, raw, parent = [], tab, row) {
+  const own = (raw ?? []).map(v => v.spec
+    ? { type: v.kind?.replace(/Variable$/, '').toLowerCase(), ...v.spec }
+    : v);
+  const variables = [...parent, ...own];
+  scopes.push({ tab, row, own, variables });
+  return variables;
+}
+
+function layoutPanels(dash, scopes, globals) {
   const result = [];
   function walk(node, context) {
     const s = node?.spec;
     if (!s) return;
     for (const child of [...(s.tabs ?? []), ...(s.rows ?? [])]) {
       const { title, layout, variables = [], conditionalRendering } = child.spec;
+      const childContext = { ...context, [s.tabs ? 'tab' : 'row']: title };
       walk(layout, {
-        ...context, [s.tabs ? 'tab' : 'row']: title,
-        conditional: context.conditional || Boolean(conditionalRendering),
-        variables: [...context.variables, ...variables.map(v => v.spec)],
+        ...childContext, conditional: context.conditional || Boolean(conditionalRendering),
+        variables: scope(scopes, variables, context.variables, childContext.tab, childContext.row),
       });
     }
     for (const item of s.items ?? []) {
@@ -73,19 +86,21 @@ function layoutPanels(dash) {
       result.push({ ...panelV2(el), ...context });
     }
   }
-  walk(dash.layout, { variables: (dash.variables ?? []).map(v => v.spec) });
+  walk(dash.layout, { variables: globals });
   return result;
 }
 
-function classicPanels(dash) {
+function classicPanels(dash, scopes, globals) {
   const result = [];
-  function walk(items, row) {
+  function walk(items, row, variables = globals) {
     for (const p of items ?? []) {
       if (p.type === 'row') {
-        if (p.panels?.length) walk(p.panels, p.title);
+        const local = scope(scopes, p.variables, globals, undefined, p.title);
+        if (p.panels?.length) walk(p.panels, p.title, local);
         row = p.collapsed ? undefined : p.title;
+        variables = p.collapsed ? globals : local;
       } else {
-        result.push({ ...p, row, variables: dash.templating?.list ?? [] });
+        result.push({ ...p, row, variables });
       }
     }
   }
@@ -126,14 +141,19 @@ function selectPanel(panels, inTab, selector) {
 
 export async function openDashboard(args) {
   const link = parseLink(args.url);
-  const deadline = Date.now() + callTimeoutMs();
+  const now = Date.now();
+  const deadline = now + callTimeoutMs();
+  const details = args.variables || args.variable || args.annotations;
+  if (details && link.explore) throw new Error('Variables and annotations require a dashboard, not Explore.');
   if (link.org) {
     const user = await grafana('/api/user', undefined, deadline);
     if (String(user.orgId) !== link.org) throw new Error(`Switch to Grafana organization ${link.org} in the browser before querying this link.`);
   }
   const settings = await frontendSettings(deadline);
   const dash = link.explore ? { title: 'Explore' } : await loadDashboard(link.uid, settings.namespace, deadline);
-  const panels = link.explore ?? (dash.layout ? layoutPanels(dash) : classicPanels(dash));
+  const scopes = [];
+  const globals = scope(scopes, dash.variables ?? dash.templating?.list);
+  const panels = link.explore ?? (dash.layout ? layoutPanels(dash, scopes, globals) : classicPanels(dash, scopes, globals));
   const tab = args.tab ?? link.tab;
   const tabs = [...new Set(panels.map(p => p.tab).filter(Boolean))];
   const inTab = tab ? panels.filter(p => p.tab === tab) : panels;
@@ -142,10 +162,12 @@ export async function openDashboard(args) {
   let panel;
   if (selector) panel = selectPanel(panels, inTab, selector);
   else if (link.explore?.length === 1) panel = panels[0];
-  if (!panel && !inTab.length) throw new Error(`No panels for this selection. Available tabs: ${tabs.join(', ') || 'none'}.`);
+  const hasScope = details && (!tab || scopes.some(s => s.tab === tab));
+  if (!panel && !inTab.length && !hasScope) throw new Error(`No panels for this selection. Available tabs: ${tabs.join(', ') || 'none'}.`);
   const time = dash.timeSettings ?? dash.time;
   return {
-    title: dash.title, link, settings, panels, tabs, inTab, panel, deadline, now: Date.now(),
+    title: dash.title, link, settings, panels, tabs, inTab, panel, deadline, now,
+    tab, scopes, globals, annotations: dash.annotations,
     timezone: link.timezone || time?.timezone || dash.timezone || 'browser',
     from: args.from ?? link.from ?? time?.from ?? 'now-1h', to: args.to ?? link.to ?? time?.to ?? 'now',
     variables: link.vars, overrides: new Map(Object.entries(args.vars ?? {})),
@@ -176,17 +198,26 @@ export function dashboardIndex(ctx) {
 
 export async function describeDashboard(args) {
   const { url, uid, folder, query, tag, page, tab, panel } = args;
+  const modes = [args.variable, args.variables, args.annotations].filter(Boolean);
+  if (modes.length > 1) throw new Error('Choose one of variables, variable or annotations.');
+  if (!modes.length && (args.vars || args.from || args.to)) throw new Error('Use vars, from and to with variables, variable or annotations.');
   if (!url && !uid) {
+    if (modes.length) throw new Error('Pass uid or url to inspect a dashboard.');
     if (tab !== undefined || panel !== undefined) throw new Error('Select a dashboard with uid or url before choosing a tab or panel.');
     return searchDashboards(args);
   }
   if (url && uid) throw new Error('Pass either url or uid for a dashboard.');
   if (folder || query || tag || page !== undefined) throw new Error('Use folder, query, tag and page only when searching without url or uid.');
-  if (url) return dashboardIndex(await openDashboard(args));
-  if (!/^[\w-]+$/.test(uid)) throw new Error('Invalid dashboard UID.');
-  const link = `${BASE}/d/${uid}${tab ? '?' + new URLSearchParams({ dtab: tab }) : ''}`;
-  const index = dashboardIndex(await openDashboard({ ...args, url: link }));
-  return `${link}\n${index}`;
+  if (uid && !/^[\w-]+$/.test(uid)) throw new Error('Invalid dashboard UID.');
+  const link = url ?? `${BASE}/d/${uid}${tab ? '?' + new URLSearchParams({ dtab: tab }) : ''}`;
+  const ctx = await openDashboard({ ...args, url: link });
+  if (modes.length) {
+    const range = timeRange(args.from ?? ctx.link.from ?? 'now-1h', args.to ?? ctx.link.to ?? 'now', ctx.now);
+    if (args.annotations) return dashboardAnnotations(ctx, range);
+    return dashboardVariables(ctx, args.variable, range);
+  }
+  const index = dashboardIndex(ctx);
+  return uid ? `${link}\n${index}` : index;
 }
 
 export async function expandPanel(ctx, panel) {
