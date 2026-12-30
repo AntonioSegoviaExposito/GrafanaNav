@@ -1,10 +1,10 @@
 import { dashboardIndex, expandPanel, openDashboard, panelTitle } from './dashboard.js';
-import { jsonResult } from './datasource.js';
+import { jsonResult } from './files.js';
 import { focusText, panelLinks, wantsLink } from './links.js';
 import { loki, lokiRange } from './loki.js';
 import { promQuery } from './prometheus.js';
 import { screenshot } from './render.js';
-import { queryText, queryWindows } from './results.js';
+import { queryResults, queryWindows } from './results.js';
 import { comparisonOffsets, focusRange, timeRange, toNs, stepMs, nsToMs } from './time.js';
 import { resolveTarget } from './variables.js';
 
@@ -48,8 +48,8 @@ function metadata(panel) {
 
 async function runTarget(ctx, panel, target, args, range) {
   const { ds, query, instant, step, legend } = await resolveTarget(ctx, panel, target, range, args.step);
-  const opts = { ...range, step: instant ? undefined : step, instant, query, output: args.output };
-  const logOptions = { limit: 100, direction: 'backward', maxLineLength: 1000, groupPatterns: args.groupPatterns };
+  const opts = { ...range, step: instant ? undefined : step, instant, query, panelId: panel.id, refId: target.refId };
+  const logOptions = { limit: 100, direction: 'backward' };
   // Reused dashboard panels must see the same samples even while logs are arriving.
   const key = JSON.stringify([ds.uid, query, instant, step, String(range.start), String(range.end)]);
   let response = ctx.results.get(key);
@@ -66,7 +66,7 @@ async function runTarget(ctx, panel, target, args, range) {
   const text = [
     `${ds.type} query: ${query}`,
     legend && legend !== '__auto' && `Legend: ${legend}`,
-    queryText(response, ds, opts, logOptions),
+    args.report.format(response, ds, opts, logOptions),
   ].filter(Boolean).join('\n');
   return { response, instant, text };
 }
@@ -120,7 +120,9 @@ export async function queryPanel(args) {
     if (!link && !args.screenshot) throw new Error('Request a link or screenshot for reviewOnly.');
     lines.push(panelTitle(panel));
   } else {
-    lines.push(`${ctx.title}  ·  raw query results before display calculations`, await readPanel(ctx, panel, { ...args, offsets }, range));
+    const report = queryResults(args.output);
+    const data = await readPanel(ctx, panel, { ...args, offsets, report }, range);
+    lines.push(await report.finish(`${ctx.title}  ·  raw query results before display calculations\n\n${data}`));
   }
   if (link) lines.push(panelLinks(ctx, panel, range, focus));
   else if (focus && args.screenshot) lines.push(focusText(focus));

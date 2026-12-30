@@ -1,4 +1,5 @@
-import { jsonResult, resolveSource, submitQuery } from './datasource.js';
+import { resolveSource, submitQuery } from './datasource.js';
+import { jsonResult } from './files.js';
 import { frameRows, pageOf } from './frames.js';
 import { callTimeoutMs, frontendSettings } from './grafana.js';
 import { timeRange } from './time.js';

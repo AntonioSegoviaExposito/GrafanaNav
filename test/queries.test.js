@@ -1,3 +1,6 @@
+import { readFile, stat } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { formatSeries } from '../src/series.js';
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { json, makeRoot, setCookies, startGrafana, startServer, text } from './helpers.js';
@@ -27,6 +30,17 @@ before(async () => {
     }
     if (pathname.endsWith('/query_range')) {
       const q = searchParams.get('query');
+      if (q === 'empty') return json(res, { data: { resultType: 'matrix', result: [] } });
+      if (q === 'medium') return json(res, { data: { resultType: 'matrix', result: [
+        { metric: { id: 'á'.repeat(6000) }, values: [[Number(searchParams.get('start')), '3']] },
+      ] } });
+      if (q === 'many') return json(res, { data: { resultType: 'matrix', result: Array.from({ length: 200 }, (_, i) => ({
+        metric: { i: String(i), note: 'á'.repeat(100) }, values: [[1760000000, '0'], [1760000001, '1.000000000000000001']],
+      })) } });
+      if (q === 'mixed') return json(res, { data: { resultType: 'matrix', result: [{
+        metric: { app: 'api' }, values: [[1, '-0'], [2, '1.000000000000000001'], [4, 'NaN'], [5, '+Inf']],
+        histograms: [[3, { count: '10', sum: '20', buckets: [[1, '1', '2', '2']] }]],
+      }] } });
       if (q === 'logs') return json(res, { data: { resultType: 'streams', result: [] } });
       if (q === 'changes' || q === 'slow') {
         const t = Number(searchParams.get('start'));
@@ -68,6 +82,23 @@ async function call(name, args = {}, server = client) {
   const result = await server.callTool({ name, arguments: args });
   assert.ok(!result.isError, text(result));
   return text(result);
+}
+
+async function archive(out) {
+  const files = Array.from(out.matchAll(/^File: (.+)$/gm), m => m[1]);
+  assert.equal(files.length, 1);
+  const [file] = files;
+  assert.equal(dirname(file), resolve(sandbox.env.TMPDIR));
+  const info = await stat(file);
+  if (process.platform !== 'win32') assert.equal(info.mode & 0o777, 0o600);
+  assert.ok(out.includes(`(${info.size} bytes)`));
+  const saved = await readFile(file, 'utf8');
+  assert.doesNotMatch(saved, /grafana_session/);
+  const result = JSON.parse(saved);
+  for (const item of result.queries) {
+    assert.ok(result.text.includes(formatSeries(item.data, result.output, item.step).join('\n')));
+  }
+  return result;
 }
 
 function pane(out) {
@@ -135,6 +166,13 @@ test('both backends use the same statistics and preserve the chosen time range',
   assert.match(prom, /min=0  avg=4  max=9 at .*  last=3  sum=12  points=3/);
   assert.doesNotMatch(prom, /\[0,9,3\]/);
   assert.equal(prom.split('\n\n')[1], loki.split('\n\n')[1]);
+  const a = await archive(prom), b = await archive(loki);
+  assert.notEqual(a.queries[0].datasource, b.queries[0].datasource);
+  assert.deepEqual(a.queries[0].data, b.queries[0].data);
+  assert.deepEqual(a.queries[0].warnings, ['partial data from backend']);
+  assert.deepEqual(a.queries[0].infos, ['info from backend']);
+  assert.equal(a.queries[0].step, '1m');
+  assert.ok(prom.startsWith(a.text));
   const raw = await call('loki_query', { query: 'sum(count_over_time({job="shop"}[1m]))', ...range, link: true });
   assert.match(raw, /\[0,9,3\]/);
   assert.equal(pane(raw).queries[0].datasource.type, 'loki');
@@ -156,6 +194,12 @@ test('Loki keeps the partial coverage notice for both compact series and summary
       const out = await call('loki_query', { query: 'sum(count_over_time({job="shop"}[1h]))', from: 'now-2d', step: '1h', output }, limited);
       assert.match(out, output === 'compact' ? /\[7\]/ : /avg=7 .*points=1/);
       assert.match(out, /PARTIAL RESULT: stopped after 1 of 4 windows .*Covers/);
+      if (output === 'summary') {
+        const [q] = (await archive(out)).queries;
+        assert.equal(q.partial.done, 1);
+        assert.equal(q.partial.to, q.to);
+        assert.ok(Date.parse(q.partial.from) > Date.parse(q.from));
+      }
     }
   } finally {
     await limited.close();
@@ -195,10 +239,16 @@ test('comparison blocks retain standalone output, explicit step and precise boun
       const out = await call(name, { ...args, compare: ['1d', '7d'] });
       const requests = grafana.requests.slice(before).filter(r => r.path.endsWith('/query_range'));
       assert.equal(requests.length, 3);
+      const saved = output === 'summary' ? await archive(out) : null;
+      if (saved) assert.equal(saved.queries.length, 3);
+      else assert.doesNotMatch(out, /File: /);
       for (const [i, days] of [0, 1, 7].entries()) {
         const from = String(Number(range.from) - days * 86400000);
         const to = String(Number(range.to) - days * 86400000);
-        const standalone = await call(name, { ...args, from, to });
+        const single = await call(name, { ...args, from, to });
+        const independent = saved && await archive(single);
+        if (saved) assert.deepEqual(saved.queries[i], independent.queries[0]);
+        const standalone = independent?.text ?? single;
         const label = days ? '-' + days + 'd' : 'base';
         assert.ok(out.includes(`[${label}] ${new Date(+from).toISOString()} → ${new Date(+to).toISOString()}\n${standalone}`));
         assert.deepEqual(requests[i].params, last().params);
@@ -260,4 +310,65 @@ test('offsets across the epoch preserve the sign of fractional Prometheus second
   const out = await call('prom_query', { query: 'up', to: '1970-01-01T00:00:00.500Z', instant: true, compare: ['1s'] });
   assert.equal(last().params.time, '-0.5');
   assert.match(out, /\[-1s\] at 1969-12-31T23:59:59.500Z/);
+});
+
+test('summary archives the original strings, histogram buckets and timestamps with one query', async () => {
+  const count = grafana.requests.length;
+  const out = await call('prom_query', { query: 'mixed', ...range, output: 'summary' });
+  assert.equal(grafana.requests.length, count + 1);
+  const { output, queries } = await archive(out);
+  assert.equal(output, 'summary');
+  assert.equal(queries.length, 1);
+  const [series] = queries[0].data.result;
+  assert.deepEqual(series.values, [[1, '-0'], [2, '1.000000000000000001'], [4, 'NaN'], [5, '+Inf']]);
+  assert.deepEqual(series.histograms, [[3, { count: '10', sum: '20', buckets: [[1, '1', '2', '2']] }]]);
+  assert.match(out, /non-finite=2  histograms=1/);
+});
+
+test('summary retains empty responses, precise instants and failed comparison context', async () => {
+  const empty = await archive(await call('prom_query', { query: 'empty', output: 'summary' }));
+  assert.deepEqual(empty.queries[0].data.result, []);
+  const instant = await archive(await call('prom_query', { query: 'up', to: '1760000120123456789', instant: true, output: 'summary' }));
+  assert.ok(instant.queries[0].instant);
+  assert.match(instant.queries[0].to, /\.123456789Z$/);
+  assert.equal(instant.queries[0].from, undefined);
+  assert.equal(instant.queries[0].step, undefined);
+  const partial = await archive(await call('prom_query', { ...range, query: 'changes', compare: ['1d', '7d'], output: 'summary' }));
+  assert.equal(partial.queries.length, 2);
+  assert.match(partial.text, /\[-1d\].*\nERR HTTP 500: outside retention/);
+});
+
+test('large compact and summary reports preserve the full result and a working review link', async () => {
+  const files = new Set();
+  for (const output of [undefined, 'summary']) {
+    const out = await call('prom_query', { query: 'many', ...range, output, link: true });
+    assert.match(out, /^Response too large/);
+    assert.ok(Buffer.byteLength(out) < 32768);
+    assert.equal(pane(out).queries[0].expr, 'many');
+    const result = await archive(out);
+    assert.equal(result.output, output ?? 'compact');
+    assert.equal(result.queries[0].data.result.length, 200);
+    assert.ok(Buffer.byteLength(result.text) > 32768);
+    files.add(out.match(/^File: (.+)$/m)[1]);
+  }
+  assert.equal(files.size, 2);
+});
+
+test('review-only calls never create metric files or request samples', async () => {
+  const n = grafana.requests.length;
+  const out = await call('prom_query', { query: 'many', output: 'summary', reviewOnly: true, ...range });
+  assert.doesNotMatch(out, /File: /);
+  assert.ok(!grafana.requests.slice(n).some(r => r.path.endsWith('/query_range')));
+});
+
+test('the UTF-8 limit covers all comparison windows together', async () => {
+  const args = { query: 'medium', ...range };
+  const single = await call('prom_query', args);
+  assert.ok(Buffer.byteLength(single) < 32768 && !single.includes('File: '));
+  const out = await call('prom_query', { ...args, compare: ['1h', '2h'] });
+  const saved = await archive(out);
+  assert.equal(saved.queries.length, 3);
+  assert.ok(saved.text.length < 32768 && Buffer.byteLength(saved.text) > 32768);
+  assert.ok(saved.text.includes(single));
+  assert.match(saved.text, /\[-2h\]/);
 });

@@ -1,5 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { parseLink } from '../src/dashboard.js';
 import { json, makeRoot, setCookies, startGrafana, startServer, text } from './helpers.js';
 
@@ -73,7 +74,11 @@ function handler(req, res, u) {
     type: 'piechart', datasource: { uid: '-- Dashboard --' }, targets: [{ refId: 'A', panelId: 3 }],
   } } });
   if (path.endsWith('/label/job/values')) return json(res, { data: ['a.b', 'shop'] });
-  if (path.endsWith('/loki/api/v1/query_range')) return json(res, { data: { resultType: 'streams', result: [{ stream: { app: 'test' }, values: [['1760000000000000000', 'test line']] }] } });
+  if (path.endsWith('/loki/api/v1/query_range')) {
+    const line = 'test line ' + 'x'.repeat(1500) + ' timeout';
+    const values = [['1760000000000000000', line], ['1760000000000000001', line]];
+    return json(res, { data: { resultType: 'streams', result: [{ stream: { app: 'test' }, values }] } });
+  }
   if (path.endsWith('/api/v1/query')) return json(res, { data: { resultType: 'vector', result: [{ metric: {}, value: [1760000000, '2'] }] } });
   if (path.endsWith('/api/v1/query_range')) {
     const expr = u.searchParams.get('query');
@@ -292,20 +297,26 @@ test('compare shifts every visible metric target and only reads base logs', asyn
   const args = { panel: 6, from: '1760000000', to: '1760000120', output: 'summary' };
   const out = await run({ ...args, compare: ['1d', '1w'] });
   assert.equal(queries().length, before + 6);
+  const files = [...out.matchAll(/^File: (.+)$/gm)];
+  assert.equal(files.length, 1);
+  const saved = JSON.parse(await readFile(files[0][1], 'utf8'));
+  assert.deepEqual(saved.queries.map(q => q.refId), ['A', 'A', 'A', 'B', 'B', 'B']);
+  assert.ok(saved.queries.every(q => q.panelId === 6 && q.datasource === 'p' && q.step === '30s'));
+  assert.ok(out.startsWith(saved.text));
   for (const [i, delta] of [0, 86400, 604800].entries()) {
     const single = await run({ ...args, from: String(1760000000 - delta), to: String(1760000120 - delta) });
     for (const row of single.split('\n').filter(line => line.startsWith('{status='))) assert.ok(out.includes(row));
     assert.equal(queries()[before + i].params.start, String(1760000000 - delta));
   }
   const n = queries().length;
-  assert.match(await run({ panel: 3, compare: ['1d'] }), /local patterns[^]*test line[^]*Warning: compare skipped/);
+  assert.match(await run({ panel: 3, compare: ['1d'] }), /test line[^]*Warning: compare skipped/);
   assert.equal(queries().length, n + 1);
 });
 
-test('panel log grouping can be disabled without an extra query', async () => {
+test('a log panel returns repeated entries in full with one query', async () => {
   const before = queries().length;
-  const lines = await run({ panel: 3, groupPatterns: false });
-  assert.match(lines, /test line/);
-  assert.doesNotMatch(lines, /local patterns/);
+  const lines = await run({ panel: 3, output: 'summary' });
+  assert.doesNotMatch(lines, /File: /);
+  assert.equal(lines.match(/test line x{1500} timeout/g).length, 2);
   assert.equal(queries().length, before + 1);
 });

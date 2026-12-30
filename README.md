@@ -59,7 +59,7 @@ Misconfigurations get a specific message instead of a generic failure: a redirec
 |------|------|
 | `loki_datasources` | Loki datasources (uid, name) and which one is used by default |
 | `loki_labels` | Label names, or the values of one label, in a time range; optionally only for the streams of a selector and filtered by text |
-| `loki_query` | LogQL metrics or logs grouped by default. Supports individual lines, regex extraction, paging and Explore links. |
+| `loki_query` | LogQL metrics or individual log lines with optional regex extraction, paging and Explore links. |
 | `prom_datasources` | Prometheus datasources and the one selected by default |
 | `prom_labels` | Discover metrics with `label: "__name__"` and `contains`. Pass a metric or series selector to discover its labels and their values. |
 | `prom_query` | PromQL range or instant query, with an optional Explore link |
@@ -116,7 +116,7 @@ An empty list means no visible matches. Access errors and unavailable history ar
 
 ### Following a request into Tempo
 
-1. Find a trace ID in a Loki example or use `groupPatterns: false` or `extract` to see individual matches. Prefer a sampled request when logs include a sampling flag.
+1. Find a trace ID in the Loki logs or use `extract` to isolate matching fragments. Prefer a sampled request when logs include a sampling flag.
 2. Call `grafana_trace` with `{"traceId":"0123456789abcdef0123456789abcdef","from":"now-15m","to":"now"}`. IDs have 16 or 32 hex digits. Pass a Tempo name or UID as `datasource` if there is no single or default Tempo source.
 3. Inspect `operations.items`, ordered by error count and then longest span. Each service and operation has a count, summed span duration, error count, slowest span and a sample error span ID when available. Use `page` and `limit` as for alerts. Overlapping spans can make `sumMs` exceed the elapsed `durationMs`.
 4. Repeat with a 16-digit hexadecimal `spanId` for the matching span details, including attributes, events, parent and direct child IDs when available.
@@ -251,7 +251,14 @@ Each section identifies its UTC window, series labels, warnings and any missing 
 
 ### Metric results
 
-`prom_query`, `loki_query` and `grafana_panel` accept `output`. It only changes how metric samples are displayed. Log lines keep their usual format.
+`prom_query`, metric `loki_query` and `grafana_panel` share the same `output` options. Both formats use the same datasource response. Log lines keep their usual format.
+
+- `compact` returns the complete series inline up to 32 KiB of UTF-8. Larger reports go to a private JSON file.
+- `summary` returns per-series statistics and always saves the original metric samples in a private JSON file. If the report and file notice together exceed 32 KiB, the reply gives the file location. Inspect the samples to check timing, gaps and repeated peaks.
+
+Each call that saves metrics returns one absolute `File` path on the MCP host. The JSON contains `output`, the full report in `text` and a `queries` array covering all successful metric targets and time windows. Each entry includes the resolved expression, datasource UID, absolute times, step when supplied, panel and query IDs when applicable, and the original `data.result` with timestamps, labels, values and histograms. Warnings and partial coverage stay with their query. Failed targets and missing series appear in `text`. Links and screenshots remain in the tool reply.
+
+The file uses the same system temporary directory and permissions as raw queries. It can contain sensitive query data, including log lines for mixed panels. Delete it when finished. Log-only calls, inspection and review links alone do not create metric files.
 
 For example, call `prom_query` with these arguments.
 
@@ -285,15 +292,19 @@ start=2026-10-08T10:00:00.000Z  step=300s  points=4
 {job="orders"}  min=0  avg=2  max=4 at 2026-10-08T10:15:00.000Z  last=4  sum=6  points=3  missing=1  first=0  stddev=1.63299316186  median=2  p90=3.6  p95=3.8  p99=3.96
 ```
 
-`step` controls the query resolution at the datasource. Prometheus defaults to roughly 300 intervals with a minimum of 15 seconds. Loki chooses its own step when omitted. Use `instant: true` with `prom_query` to evaluate once at `to` (default `now`), for example `sum(increase(http_requests_total[1h]))`. Instant queries ignore `from` and `step`. Scalar and string results show their single timestamp and value. Set `link: true` to open a query in Explore.
+`step` sets the evaluation interval. Peaks between evaluations can be missed in both formats. The file captures what the datasource returned for this query. Direct Prometheus queries target roughly 300 intervals with a minimum of 15 seconds by default. Loki chooses its own step when omitted. Overriding a panel step can also change `$__interval` and `$__rate_interval` in its expression.
+
+Use `instant: true` with `prom_query` to evaluate once at `to` (default `now`). Instant queries ignore `from` and `step`. Scalar and string results keep their single timestamp and value. Set `link: true` to open a query in Explore.
+
+- To inspect stored samples for one metric, try `memory_usage_bytes{job="api"}[1h]` with `instant: true`.
+- To estimate an hourly counter increase, use `sum(increase(http_requests_total[1h]))` with `instant: true`. Adding the values of a moving window can count the same events several times.
+- To examine five-minute maxima of a rate evaluated every 15 seconds, use `max_over_time((sum(rate(http_requests_total[1m])))[5m:15s])` with `step: "5m"`. The maximum describes those evaluations.
 
 ### Log results
 
-`loki_query` and log panels in `grafana_panel` group repeated lines by default. GrafanaNav applies the original LogQL filters, order and limit, then groups the returned page locally without extra requests. Counts cover that page only. The header flags limited or partial results. Use a LogQL metric for totals across an interval.
+`loki_query` and log panels in `grafana_panel` show each returned entry in query order, including repeated messages. Lines are complete by default. Shared stream labels appear once and the legend identifies each stream.
 
-Patterns normalize timestamps, IDs, IP addresses, durations and long numbers. For JSON logs, the grouping uses `message`, `short_message` or `msg` and selected fields such as severity, route and HTTP status. Other fields can vary within a group. Each recurring pattern shows its count, first and last appearance and an example when the text has been normalized. Single occurrences and lines over 100,000 characters stay separate. The grouped view abbreviates stream legends longer than 4,096 characters.
-
-Set `groupPatterns: false` to see each line in query order with the full legend. `extract` also switches to individual lines. Both modes honor `maxLineLength` and `truncate`. Metric results are unchanged. The following example uses `groupPatterns: false`.
+Use a narrower time range or a more selective LogQL query to reduce the response. With `loki_query`, you can also set `limit` to request fewer entries, `extract` to select matching fragments, or a positive `maxLineLength` to shorten each line. Set `truncate` to `middle` to keep both ends of a shortened line.
 
 ```
 STREAMS  ·  Loki  ·  2026-10-08 11:51:22.363 → 2026-10-08 12:06:22.363 Europe/Madrid
@@ -329,4 +340,4 @@ Deleting the folder is harmless: the cookies are read again from the browser.
 - Up to 5000 log lines per call; page with the `to` (or `from`) given in the footer. Loki's `end` is exclusive, so going backward the footer gives the last timestamp plus 1 ns: lines that share the boundary timestamp are then repeated instead of skipped.
 - `extract` is applied to the first 100000 characters of each line.
 - `loki_labels` and `prom_labels` list up to 500 names or values per call.
-- Metric queries, including panel queries, have no client-side series or sample cap. Narrow the selector or time range for large queries. Summary mode computes statistics from the same samples. Panel log queries return up to 100 lines each.
+- Metric queries keep every returned series and sample. The 32 KiB inline limit applies to the combined metric report across targets and windows. Narrow the selector or time range for large queries. Panel log queries return up to 100 lines each.

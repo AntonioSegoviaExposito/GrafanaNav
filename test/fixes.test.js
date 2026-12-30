@@ -53,7 +53,9 @@ function handler(req, res, url) {
       res.writeHead(400, { 'content-type': 'text/plain' });
       return res.end(`the query time range exceeds the limit (query length: ${queryLength}, limit: ${rangeLimit / HOUR_NS}h0m0s)`);
     }
-    return json(res, { status: 'success', data: { resultType: 'streams', result: [{ stream: { a: 'b' }, values: [[String(end - 1n), 'x']] }] } });
+    const entry = [String(end - 1n), 'x'];
+    const values = url.searchParams.get('query') === '{a="b"} |= "x"' ? [entry, entry] : [entry];
+    return json(res, { status: 'success', data: { resultType: 'streams', result: [{ stream: { a: 'b' }, values }] } });
   }
   json(res, {}, 404);
 }
@@ -84,6 +86,18 @@ test('splitting a range uses the limit: duration of Loki\'s error, not the query
   assert.ok(windows.length >= 6, `windows: ${windows.length}`);
   assert.ok(windows.every(w => w <= HOUR_NS));
   assert.equal(data.result[0].values.length, windows.length);
+});
+
+test('split log windows keep identical entries and count them toward the limit', async () => {
+  rangeLimit = HOUR_NS;
+  const before = grafana.requests.length;
+  const { data } = await lokiRange(ds, { query: '{a="b"} |= "x"', start: 0n, end: 6n * HOUR_NS, limit: 4, direction: 'forward' });
+  const values = data.result[0].values;
+  assert.equal(values.length, 4);
+  assert.deepEqual(values[0], values[1]);
+  assert.deepEqual(values[2], values[3]);
+  assert.notDeepEqual(values[0], values[2]);
+  assert.deepEqual(grafana.requests.slice(before).map(r => r.params.limit), ['4', '4', '2']);
 });
 
 test('the real Loki wording (query length 721h, limit 720h) walks 12h windows', async () => {

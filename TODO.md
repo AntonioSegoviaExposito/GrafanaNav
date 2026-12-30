@@ -9,7 +9,7 @@ El agente decide qué investigar y cómo interpretar los resultados. El MCP faci
 Comparar una métrica con periodos anteriores para distinguir un pico puntual de un patrón habitual. Añadir `compare: ["1d", "7d"]` a las consultas de métricas de `prom_query`, `loki_query` y `grafana_panel`. Cada desplazamiento se aplica al intervalo original.
 
 - Fijar una sola referencia de tiempo con `src/time.js`. Mantener duración, filtros y resolución. Reutilizar la ejecución actual y el formato de `src/series.js` para cada ventana.
-- Conservar `compact` por defecto y admitir `summary` para comparar medias, máximos, percentiles y dispersión con poco contexto. Identificar cada ventana por sus fechas absolutas y cada serie por sus etiquetas.
+- Conservar `compact` por defecto y admitir `summary` para comparar medias, máximos, percentiles y dispersión. Guardar las muestras originales y el informe en un único JSON temporal cuando se solicite `summary` o el informe de métricas supere 32 KiB. Identificar cada ventana por sus fechas absolutas y cada serie por sus etiquetas.
 - **Verificación.** Comparar cada ventana con una llamada independiente a las mismas horas. Probar series ausentes y fallos parciales sin convertirlos en ceros. Sin `compare`, preservar la respuesta actual.
 
 ### [x] Descubrimiento de variables de dashboards
@@ -48,11 +48,3 @@ Seguir una petición desde una métrica anómala hasta sus logs y, a partir del 
 - Usar `grafana_trace` con el `traceId` de Loki. Reutilizar el envío de consultas de `grafana_query` para leer una traza de Tempo sin cargar en el contexto todos los spans. Pasar `spanId` para consultar un detalle.
 - Devolver un resumen por servicio y operación con duración, estado y referencias para ampliar solo los spans relevantes.
 - **Verificación.** Seguir un identificador real desde Loki hasta la traza y contrastar tiempos y relaciones padre-hijo con Grafana. Señalar trazas parciales o ausentes.
-
-### [x] Agrupación predeterminada de patrones de logs en Loki
-
-Agrupar **por defecto** los mensajes repetidos en `loki_query` y en los paneles de logs de `grafana_panel`. Permitir `groupPatterns: false` para recuperar la salida actual línea a línea. Las consultas métricas de LogQL mantienen su formato.
-
-- El endpoint nativo de patrones devolvió HTTP 404 en la instalación probada. Agrupar localmente las líneas de la página tras aplicar filtros, intervalo y límite, sin consultas adicionales. Mantener separadas las líneas de más de 100.000 caracteres y avisar. Con `extract`, procesar cada línea por separado.
-- Mostrar patrón, frecuencia, primera y última aparición y una línea representativa cuando estén disponibles. Indicar si el recuento cubre todo el intervalo o solo una muestra limitada.
-- **Verificación.** Probar mensajes repetidos con identificadores variables, errores poco frecuentes y respuestas parciales. Comprobar que desactivar la agrupación conserva orden, límites, extracción y truncamiento de la salida actual.

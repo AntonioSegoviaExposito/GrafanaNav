@@ -146,6 +146,8 @@ test('resolve a single dependent selector with URL times and reuse the chosen va
   });
   await client.callTool({ name: 'grafana_panel', arguments: { url, panel: 1, vars: { pod: values[0] } } });
   assert.equal(dataCalls().at(-1).params.query, 'up{pod="node-a"}');
+  await lookup('pod', { vars: { namespace: '$__all', zone: 'west' } });
+  assert.equal(dataCalls().at(-1).params['match[]'], 'up{env="prod",ns=~".*",zone=~"west"}');
   assert.deepEqual((await lookup('dynamic', { vars: { key: 'pod' } })).values, values);
   await lookup('log');
   assert.equal(dataCalls().at(-1).params.query, '{env="prod"}');

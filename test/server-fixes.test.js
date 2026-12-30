@@ -16,6 +16,12 @@ before(async () => {
   grafana = await startGrafana((req, res, url) => {
     if (url.pathname === '/api/frontend/settings') return json(res, settings);
     if (url.pathname.endsWith('/query_range')) {
+      if (url.searchParams.get('query') === '{app="payments"}') {
+        const values = Array.from({ length: 100 }, (_, i) => [String(T0 + BigInt(i)), JSON.stringify({
+          message: 'Payment failed', reason: i === 0 ? 'Database timeout' : 'Insufficient funds',
+        })]);
+        return json(res, { data: { resultType: 'streams', result: [{ stream: { app: 'payments' }, values }] } });
+      }
       const lines = url.searchParams.get('query').includes('huge')
         ? [[String(T0), `needle ${HUGE}`]]
         : [[String(T0 + 2_000_000n), 'c'], [String(T0 + 1_000_000n), 'b'], [String(T0), 'a']];
@@ -58,9 +64,25 @@ test('a Loki-only installation keeps its default and does not send PromQL to Lok
   const run = async options => text(await client.callTool({ name: 'loki_query', arguments: { ...args, ...options } }));
   const logs = await run({});
   assert.match(logs, /STREAMS.*Loki/);
-  assert.match(logs, /3 local patterns/);
-  assert.doesNotMatch(await run({ groupPatterns: false }), /local patterns/);
+  assert.deepEqual(logs.split('\n').slice(-3).map(line => line.split('  ').at(-1)), ['c', 'b', 'a']);
   assert.equal(await run({ output: 'summary' }), logs);
+});
+
+test('all occurrences and a rare cause stay visible for the same JSON message', async () => {
+  const out = text(await client.callTool({ name: 'loki_query', arguments: { query: '{app="payments"}' } }));
+  assert.equal(out.match(/Insufficient funds/g).length, 99);
+  assert.equal(out.match(/Database timeout/g).length, 1);
+  assert.match(out, /Next page:/);
+});
+
+test('long log lines stay complete unless the caller requests a character limit', async () => {
+  const args = { query: '{huge="1"}', from: '1760000000', to: '1760000600' };
+  const run = async options => text(await client.callTool({ name: 'loki_query', arguments: { ...args, ...options } }));
+  const full = await run({});
+  assert.ok(full.endsWith(`needle ${HUGE}`));
+  assert.equal(await run({ maxLineLength: 0 }), full);
+  assert.match(await run({ maxLineLength: 12 }), /needle xxxxx… \[\+\d+ chars\]$/);
+  assert.match(await run({ maxLineLength: 12, truncate: 'middle' }), /needle… \[\+\d+ chars\] …needle$/);
 });
 
 test('paging backward uses edge + 1 ns because Loki\'s end is exclusive', async () => {

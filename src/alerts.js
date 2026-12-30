@@ -1,4 +1,4 @@
-import { jsonResult } from './datasource.js';
+import { jsonResult } from './files.js';
 import { frameRows, pageOf } from './frames.js';
 import { callTimeoutMs, grafana } from './grafana.js';
 import { nsToMs, timeRange } from './time.js';

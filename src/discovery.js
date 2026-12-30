@@ -1,4 +1,4 @@
-import { jsonResult } from './datasource.js';
+import { jsonResult } from './files.js';
 import { currentValue, labelOptions, tokens, variableQuery, variableResolver } from './variables.js';
 
 export const MAX_VALUES = 500;
