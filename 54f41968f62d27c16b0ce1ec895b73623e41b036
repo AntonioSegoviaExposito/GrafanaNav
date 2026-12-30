@@ -1,0 +1,19 @@
+README.md
+  s_f33a9a1f42cdf6::t_4ecd7e7c57315d 355
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "54f41968f62d27c16b0ce1ec895b73623e41b036",
+  "prompts": {},
+  "sessions": {
+    "s_f33a9a1f42cdf6": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d3bef4b8fffee4DnQ7WQtFpBaB",
+        "model": "gemini-4-hydrogen"
+      },
+      "human_author": "antoniose <antoniose@ext.inditex.com>"
+    }
+  }
+}
