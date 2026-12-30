@@ -1,0 +1,49 @@
+README.md
+  s_f33a9a1f42cdf6::t_b1114ca72d9d81 62,119,254-261,295,297-301,303,305,307,343
+TODO.md
+  s_f33a9a1f42cdf6::t_46c89d803e5e1e 12
+src/alerts.js
+  s_f33a9a1f42cdf6::t_1fd9a42fc31429 1
+src/datasource.js
+  s_f33a9a1f42cdf6::t_ee43ff8030c1c9 1
+src/discovery.js
+  s_f33a9a1f42cdf6::t_fe0e97e298ecf0 1
+src/files.js
+  s_f33a9a1f42cdf6::t_c49edb1a36a913 1-51
+src/loki.js
+  s_f33a9a1f42cdf6::t_23dbadf313395b 33,35,39-41,43,106,157-158,181-182,184,188,200-203
+src/panel.js
+  s_f33a9a1f42cdf6::t_748a1c2daa5144 2,7,51-52,69,123-125
+src/results.js
+  s_f33a9a1f42cdf6::t_87016ee7306d95 1,22,24,35-74
+src/server.js
+  s_f33a9a1f42cdf6::t_90a4c2b60e0b74 16,30,53,64,66,90,93-95,99-101,176,187,208,339,350
+src/trace.js
+  s_f33a9a1f42cdf6::t_7ab37f9f81c5be 1-2
+test/details.test.js
+  s_f33a9a1f42cdf6::t_d806861a616249 149-150
+test/fixes.test.js
+  s_f33a9a1f42cdf6::t_3a95e7ca7c8e6e 56-58,91-102
+test/panels.test.js
+  s_f33a9a1f42cdf6::t_a8696fa242c9b3 3,77-81,300-305,312,316,318-320
+test/queries.test.js
+  s_f33a9a1f42cdf6::t_a062ea80690bf3 1-3,33-43,87-103,169-175,197-202,242-244,248-251,314-374
+test/server-fixes.test.js
+  s_f33a9a1f42cdf6::t_0611cf13da3629 19-24,67,71-87
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "27d351690359bd5750a991ff11d6ccd7c40892c6",
+  "prompts": {},
+  "sessions": {
+    "s_f33a9a1f42cdf6": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d3bef4b8fffee4DnQ7WQtFpBaB",
+        "model": "gemini-4-hydrogen"
+      },
+      "human_author": "antoniose <antoniose@ext.inditex.com>"
+    }
+  }
+}
