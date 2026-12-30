@@ -4,6 +4,8 @@ MCP server for Grafana panels and alerts, Loki logs, Prometheus metrics, Tempo t
 
 **Access and side effects.** The discovery, inspection, panel, alert, trace, Loki and Prometheus tools are read-only. The general-purpose `grafana_query` tool is enabled by default and can change data or incur charges, depending on the plugin and its configured credentials. GrafanaNav does not validate plugin query semantics.
 
+[Contributing](CONTRIBUTING.md) · [Agent instructions](AGENTS.md) · [Changelog](CHANGELOG.md) · [Support](SUPPORT.md) · [Security](SECURITY.md)
+
 ## Configuration
 
 | Variable | Required | Meaning |
@@ -343,3 +345,11 @@ Deleting the folder is harmless: the cookies are read again from the browser.
 - `extract` is applied to the first 100000 characters of each line.
 - `loki_labels` and `prom_labels` list up to 500 names or values per call.
 - Metric queries keep every returned series and sample. The 32 KiB inline limit applies to the combined metric report across targets and windows. Narrow the selector or time range for large queries. Panel log queries return up to 100 lines each.
+
+## Project principles
+
+GrafanaNav helps an investigator discover what is available, select one relevant source or visualization and examine the evidence. The caller decides what to query next and whether a result indicates an anomaly. The server keeps defaults predictable, preserves returned samples and individual log lines, and makes incomplete coverage visible.
+
+When changing behavior, compare the existing workflow and viable alternatives on the same input. Explain which option best preserves the evidence, what it costs and how to reproduce the checks. The [metric output decision](docs/decisions/0001-metric-output.md) shows why two different timelines can produce identical statistics.
+
+Start with the [contribution guide](CONTRIBUTING.md), [architecture](docs/ARCHITECTURE.md) and [verification guide](docs/TESTING.md). See also the [project checklist](TODO.md), [code of conduct](CODE_OF_CONDUCT.md) and [license](LICENSE).
