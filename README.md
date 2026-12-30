@@ -352,4 +352,4 @@ GrafanaNav helps an investigator discover what is available, select one relevant
 
 When changing behavior, compare the existing workflow and viable alternatives on the same input. Explain which option best preserves the evidence, what it costs and how to reproduce the checks. The [metric output decision](docs/decisions/0001-metric-output.md) shows why two different timelines can produce identical statistics.
 
-Start with the [contribution guide](CONTRIBUTING.md), [architecture](docs/ARCHITECTURE.md) and [verification guide](docs/TESTING.md). See also the [project checklist](TODO.md), [code of conduct](CODE_OF_CONDUCT.md) and [license](LICENSE).
+Start with the [contribution guide](CONTRIBUTING.md), [architecture](docs/ARCHITECTURE.md) and [verification guide](docs/TESTING.md). See also the [code of conduct](CODE_OF_CONDUCT.md) and [license](LICENSE).
