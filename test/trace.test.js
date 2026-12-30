@@ -58,6 +58,7 @@ test('only a fixed Tempo query is sent, with a precise interval and no arbitrary
     { queryType: 'traceId', query: traceId, refId: 'A', datasource: { uid: 'tempo-main', type: 'tempo' } },
   ] });
   assert.equal(trace.services, 2);
+  assert.deepEqual(trace.serviceNames, ['api', 'db']);
   assert.equal(trace.errors, 1);
   assert.equal(trace.durationMs, 12);
   assert.equal(trace.partial, false);
@@ -77,6 +78,41 @@ test('span details include attributes, parent and children only on request', asy
   assert.deepEqual(result.matches, [rows[0]]);
   assert.equal((await read({ spanId: child })).matches[0].parentSpanID, root);
   assert.match(await read({ spanId: '1'.repeat(16) }, true), /Span not found/);
+});
+
+test('span references ignore hex case without rewriting the original IDs', () => {
+  const parent = { ...rows[0], spanID: root.toUpperCase(), parentSpanID: '0'.repeat(16) };
+  const first = { ...rows[1], spanID: child.toUpperCase() };
+  const second = { ...rows[2], parentSpanID: parent.spanID };
+  const mixed = [second, first, parent];
+  const summary = summarizeTrace(mixed, { traceId });
+  assert.equal(summary.partial, false);
+  assert.equal(summary.missingParents, 0);
+  assert.equal(summary.operations.items[0].slowest.spanId, first.spanID);
+  const detail = summarizeTrace(mixed, { traceId, spanId: root });
+  assert.deepEqual(detail.matches, [parent]);
+  assert.deepEqual(detail.children, [first.spanID, second.spanID]);
+  const partial = summarizeTrace([first, second], { traceId });
+  assert.equal(partial.missingParents, 1);
+  assert.equal(partial.partial, true);
+  for (const key of ['traceID', 'spanID', 'parentSpanID']) {
+    assert.throws(() => summarizeTrace([{ ...first, [key]: 123 }], { traceId }), /Unexpected Tempo span format/);
+  }
+});
+
+test('page and limit on a span select direct children and keep the span details', async () => {
+  const args = { spanId: root.toUpperCase(), limit: 1 };
+  const first = await read(args);
+  assert.deepEqual(first.children, [child]);
+  assert.equal(first.childrenTotal, 2);
+  assert.equal(first.page, 1);
+  assert.equal(first.nextPage, 2);
+  const last = await read({ ...args, page: first.nextPage });
+  assert.deepEqual(last.children, [other]);
+  assert.deepEqual(last.matches, first.matches);
+  assert.equal(last.nextPage, undefined);
+  assert.deepEqual((await read({ ...args, page: 3 })).children, []);
+  assert.equal((await read({ spanId: child })).childrenTotal, 0);
 });
 
 test('missing trace, permission denial and query errors are distinct and never retried', async () => {
@@ -103,11 +139,17 @@ test('partial traces report missing parents and large traces keep bounded summar
   assert.ok(partial.partial);
   assert.equal(partial.missingParents, 1);
   const large = Array.from({ length: 1000 }, (_, i) => ({
-    ...rows[1], spanID: String(i).padStart(16, '0'), operationName: 'op-' + i,
+    ...rows[1], spanID: String(i + 1).padStart(16, '0'), serviceName: 'service-' + (i % 50), operationName: 'op-' + i,
   }));
   const result = summarizeTrace([rows[0], ...large], { traceId });
+  assert.equal(result.services, 51);
+  assert.equal(result.serviceNames.length, 25);
   assert.equal(result.operations.total, 1001);
   assert.equal(result.operations.items.length, 25);
   assert.ok(JSON.stringify(result).length < 8000);
+  const detail = summarizeTrace([rows[0], ...large.toReversed()], { traceId, spanId: root });
+  assert.equal(detail.childrenTotal, 1000);
+  assert.deepEqual(detail.children, large.slice(0, 25).map(s => s.spanID));
+  assert.equal(detail.nextPage, 2);
   assert.throws(() => summarizeTrace(rows, { traceId: other }), /mismatched/);
 });

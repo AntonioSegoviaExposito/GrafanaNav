@@ -40,24 +40,33 @@ async function readTrace(res) {
 const isError = span => span.statusCode === 2 || span.statusCode === 'ERROR';
 const isRoot = span => !span.parentSpanID || /^0+$/.test(span.parentSpanID);
 const ms = value => Number(value.toFixed(6));
+const MAX_SERVICE_NAMES = 25;
 
 export function summarizeTrace(rows, args) {
   const traceId = args.traceId.toLowerCase();
   if (!rows.length) return { traceId, found: false, message: 'No trace returned. Check the time range and sampling.' };
+  const target = args.spanId?.toLowerCase();
+  const matches = [], children = [];
   const ids = new Set(), parents = new Set(), services = new Set();
   let start = Infinity, end = -Infinity, errors = 0, roots = 0;
   for (const span of rows) {
-    if (span.traceID?.toLowerCase().padStart(32, '0') !== traceId.padStart(32, '0') ||
-        !span.spanID || !Number.isFinite(span.startTime) || !Number.isFinite(span.duration) || span.duration < 0) {
+    if (typeof span.traceID !== 'string' || span.traceID.toLowerCase().padStart(32, '0') !== traceId.padStart(32, '0') ||
+        typeof span.spanID !== 'string' || !span.spanID || (span.parentSpanID != null && typeof span.parentSpanID !== 'string') ||
+        !Number.isFinite(span.startTime) || !Number.isFinite(span.duration) || span.duration < 0) {
       throw new Error('Unexpected Tempo span format or mismatched trace ID.');
     }
-    if (isRoot(span)) roots++;
-    else parents.add(span.parentSpanID);
-    services.add(span.serviceName);
+    const id = span.spanID.toLowerCase();
+    const parent = isRoot(span) ? undefined : span.parentSpanID.toLowerCase();
+    ids.add(id);
+    if (parent) parents.add(parent);
+    else roots++;
+    if (target) {
+      if (id === target) matches.push(span);
+      if (parent === target) children.push(span);
+    } else if (span.serviceName) services.add(span.serviceName);
     if (isError(span)) errors++;
     start = Math.min(start, span.startTime);
     end = Math.max(end, span.startTime + span.duration);
-    ids.add(span.spanID);
   }
   const missing = parents.difference(ids);
   const header = {
@@ -65,11 +74,11 @@ export function summarizeTrace(rows, args) {
     spans: rows.length, errors, roots, missingParents: missing.size,
     partial: !roots || missing.size > 0,
   };
-  if (args.spanId) {
-    const matches = rows.filter(s => s.spanID.toLowerCase() === args.spanId.toLowerCase());
+  if (target) {
     if (!matches.length) throw new Error('Span not found in this trace.');
-    const children = rows.filter(s => s.parentSpanID === matches[0].spanID).map(s => s.spanID);
-    return { ...header, children, matches };
+    children.sort((a, b) => a.startTime - b.startTime || a.spanID.localeCompare(b.spanID));
+    const { items, total, page, nextPage } = pageOf(children, args);
+    return { ...header, matches, children: items.map(s => s.spanID), childrenTotal: total, page, nextPage };
   }
 
   const groups = new Map();
@@ -94,7 +103,10 @@ export function summarizeTrace(rows, args) {
   const operations = [...groups.values()];
   for (const item of operations) item.sumMs = ms(item.sumMs);
   operations.sort((a, b) => b.errors - a.errors || b.slowest.durationMs - a.slowest.durationMs);
-  return { ...header, services: services.size, operations: pageOf(operations, args) };
+  return {
+    ...header, services: services.size, serviceNames: [...services].slice(0, MAX_SERVICE_NAMES),
+    operations: pageOf(operations, args),
+  };
 }
 
 export async function grafanaTrace(args) {

@@ -285,7 +285,7 @@ tool(
   'grafana_trace',
   {
     title: 'Read one Tempo trace',
-    description: 'Follow a trace ID from logs. Returns service and operation durations, errors and span IDs. Pass spanId to read attributes, events and parent/child references. Use the time range containing the trace.',
+    description: 'Follow a trace ID from logs. Returns up to 25 service names and operations with durations, errors and span IDs. Pass spanId for attributes, events and parent/child references. Page and limit apply to operations or, with spanId, direct children. Use the time range containing the trace.',
     inputSchema: {
       traceId: z.string().trim().regex(/^(?:[a-f0-9]{16}|[a-f0-9]{32})$/i).describe('16 or 32 hexadecimal characters.'),
       spanId: z.string().trim().regex(/^[a-f0-9]{16}$/i).optional().describe('16 hexadecimal characters. Omit for a paginated operation summary.'),

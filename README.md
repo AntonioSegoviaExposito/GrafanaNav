@@ -118,8 +118,10 @@ An empty list means no visible matches. Access errors and unavailable history ar
 
 1. Find a trace ID in the Loki logs or use `extract` to isolate matching fragments. Prefer a sampled request when logs include a sampling flag.
 2. Call `grafana_trace` with `{"traceId":"0123456789abcdef0123456789abcdef","from":"now-15m","to":"now"}`. IDs have 16 or 32 hex digits. Pass a Tempo name or UID as `datasource` if there is no single or default Tempo source.
-3. Inspect `operations.items`, ordered by error count and then longest span. Each service and operation has a count, summed span duration, error count, slowest span and a sample error span ID when available. Use `page` and `limit` as for alerts. Overlapping spans can make `sumMs` exceed the elapsed `durationMs`.
-4. Repeat with a 16-digit hexadecimal `spanId` for the matching span details, including attributes, events, parent and direct child IDs when available.
+3. Check `services` for the total number of named services and `serviceNames` for the first 25 distinct names across the trace. Browse `operations.items` for all services, ordered by error count and then longest span. Use `page` and `limit` as for alerts.
+4. Repeat with a 16-digit hexadecimal `spanId` for attributes, events and parent details. IDs match regardless of case and retain their original spelling. The same `page` and `limit` now apply to direct child IDs in `children`, ordered by start time then ID. Check `childrenTotal` and follow `nextPage` when present.
+
+The summary groups spans by service and operation. Each group includes a count, summed duration, the slowest span and a sample `errorSpanId` when available. Overlapping spans can make `sumMs` exceed the elapsed `durationMs`. The `errors` count includes spans with status `2` or `ERROR`. A zero count alone cannot establish success because a status can be unset (`0`). `slowest.statusCode` applies only to that span.
 
 A missing trace returns `found: false`. Check the range and sampling. A missing root, missing parent or HTTP 206 sets `partial: true`. Each call reads Tempo again. The set of returned spans can vary even with fixed times. To check the summary, use the same absolute times and compare the span count and parent references with `grafana_query` on the same datasource using `{"queryType":"traceId","query":"0123456789abcdef0123456789abcdef"}` as its query model.
 
