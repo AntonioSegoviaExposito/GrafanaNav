@@ -1,0 +1,43 @@
+.github/ISSUE_TEMPLATE/bug_report.md
+  s_f33a9a1f42cdf6::t_445f07efafb5df 1-18
+.github/ISSUE_TEMPLATE/feature_request.md
+  s_f33a9a1f42cdf6::t_e0a49f3b3b888f 1-18
+.github/pull_request_template.md
+  s_f33a9a1f42cdf6::t_ceb4d54248f51c 1-25
+AGENTS.md
+  s_f33a9a1f42cdf6::t_531accda9c8e44 1-31
+CHANGELOG.md
+  s_f33a9a1f42cdf6::t_b18ad4c682dde3 1-19
+CODE_OF_CONDUCT.md
+  s_f33a9a1f42cdf6::t_7ea3b327278f50 1-11
+CONTRIBUTING.md
+  s_f33a9a1f42cdf6::t_5184239feec70c 1-40
+README.md
+  s_f33a9a1f42cdf6::t_a6d29f31fb785d 7-8,348-355
+SECURITY.md
+  s_f33a9a1f42cdf6::t_38623d9b2c0189 1-18
+SUPPORT.md
+  s_f33a9a1f42cdf6::t_a2afe41f6c08c1 1-14
+docs/ARCHITECTURE.md
+  s_f33a9a1f42cdf6::t_33fb7aef5dafd5 1-29
+docs/TESTING.md
+  s_f33a9a1f42cdf6::t_413bc9d2d8fc44 1-49
+docs/decisions/0001-metric-output.md
+  s_f33a9a1f42cdf6::t_077daf6b4b8b77 1-78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "004bca309dc440816d56a4abbc21e66a32d75ff6",
+  "prompts": {},
+  "sessions": {
+    "s_f33a9a1f42cdf6": {
+      "agent_id": {
+        "tool": "opencode",
+        "id": "ses_d3bef4b8fffee4DnQ7WQtFpBaB",
+        "model": "gemini-4-hydrogen"
+      },
+      "human_author": "antoniose <antoniose@ext.inditex.com>"
+    }
+  }
+}
