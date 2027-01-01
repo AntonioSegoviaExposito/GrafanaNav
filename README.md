@@ -1,6 +1,6 @@
 # GrafanaNav
 
-MCP server for Grafana panels and alerts, Loki logs, Prometheus metrics, Tempo traces and raw datasource queries. It uses your Firefox session to find dashboards, inspect panels, discover datasources and run queries.
+MCP server for Grafana panels and alerts, Loki logs, Prometheus metrics, Tempo traces, TraceQL metrics and raw datasource queries. It uses your Firefox session to find dashboards, inspect panels, discover datasources and run queries.
 
 **Access and side effects.** The discovery, inspection, panel, alert, trace, Loki and Prometheus tools are read-only. The general-purpose `grafana_query` tool is enabled by default and can change data or incur charges, depending on the plugin and its configured credentials. GrafanaNav does not validate plugin query semantics.
 
@@ -66,13 +66,37 @@ Misconfigurations get a specific message instead of a generic failure: a redirec
 | `prom_labels` | Discover metrics with `label: "__name__"` and `contains`. Pass a metric or series selector to discover its labels and their values. |
 | `prom_query` | PromQL range or instant query, with an optional Explore link |
 | `grafana_alerts` | Find active instances, inspect a Grafana-managed rule or read its state history |
+| `tempo_query` | Search traces or evaluate TraceQL metrics over a short range |
 | `grafana_trace` | Summarize a Tempo trace by service and operation or inspect a single span |
 | `grafana_datasources` | Discover all visible sources by name, UID and plugin type |
 | `grafana_query` | Send a raw plugin query through Grafana and receive its original response |
 | `grafana_dashboards` | Browse folders, search by title or tag and open a dashboard by UID or URL to list visualizations, inspect variables or read annotations |
-| `grafana_panel` | Inspect saved queries or read one visualization or Explore pane, with optional links and a native dashboard panel PNG |
+| `grafana_panel` | Inspect or read selected visualizations or an Explore pane. Single panels support links and a native PNG |
 
-Times accept `now`, `now-30m` (units `s m h d w`), short dates (`2026-02-11` or `11/02/2026`, spanning 00:00:00.000 in `from` to 23:59:59.999 in `to` local time), ISO timestamps (without zone = local time), and epoch seconds, milliseconds or nanoseconds. Multi-day ranges exceeding Loki's `max_query_length` are transparently split into sub-windows. The default range is the last hour.
+Times accept `now`, `now-30m` (units `s m h d w`), short dates (`2026-02-11` or `11/02/2026`, spanning 00:00:00.000 in `from` to 23:59:59.999 in `to` local time), ISO timestamps (without zone = local time), and epoch seconds, milliseconds or nanoseconds. Multi-day ranges exceeding Loki's `max_query_length` are transparently split into sub-windows. Direct queries default to the last hour except `tempo_query` (15 minutes).
+
+### Pick a starting point
+
+These are MCP arguments. GrafanaNav exposes a stdio server. Command-line flag names and positional arguments depend on your client. If it requires a URL for dashboard search, refresh its cached schemas and check `tools/list` against this checkout. Only `grafana_panel` requires a URL.
+
+| Question | Tool | Arguments |
+| --- | --- | --- |
+| Which dashboards mention checkout in the title? | `grafana_dashboards` | `{"query":"checkout","format":"json"}` |
+| Which saved filters might narrow a dashboard? | `grafana_dashboards` | `{"uid":"shop","variables":true}` |
+| Which metrics contain “http”? | `prom_labels` | `{"label":"__name__","contains":"http"}` |
+| Which jobs have a series? | `prom_labels` | `{"selector":"up","label":"job"}` |
+| What are the latest values? | `prom_query` | `{"query":"up","instant":true}` |
+| Which label pairs occur together? | `prom_query` | `{"query":"group by (slot,topic) (queue_depth)","instant":true,"output":"labels"}` |
+
+Replace example UIDs, labels and metrics with names in your instance. `contains` filters label discovery locally, case-insensitively. Use a selector and narrow times to reduce backend work.
+
+### JSON for scripts
+
+Every tool accepts `"format":"json"`. Parse the successful MCP text content once. Errors still use MCP's `isError` flag. A requested image is separate. Over 32 KiB, read the JSON notice's `file` path and `bytes` on the MCP host. A projection can include both the file and an inline view.
+
+- Search and batches return `items`, dashboard indexes return `panels`, and variable lists return `variables`. For example, use `jq '.items[] | [.uid, .title, .folderTitle, .tags]'` on dashboard search output.
+- Direct and panel queries expose `queries[]` with the datasource, expression, interval and original `data`. JSON logs preserve native streams and nanosecond timestamps. Use text mode for `extract` and truncation. Panel context, comparison notes and individual errors can appear in `text`. Review links use `links.url` and optionally `links.focus`.
+- Use `output: "summary"` for `queries[].summary` (metric peak times in Unix seconds) or `prom_query` with `output: "labels"` for `queries[].columns` and `rows`. Both save the original metric results. Raw plugin queries preserve the backend response bytes.
 
 ### Querying any datasource
 
@@ -118,8 +142,24 @@ An empty list means no visible matches. Access errors and unavailable history ar
 
 ### Following a request into Tempo
 
+Use `tempo_query` when you have a TraceQL expression. It submits a single read-only `traceql` model to the selected Tempo plugin. Use `datasource` to choose a Tempo name or UID, `from` and `to` to override the last 15 minutes.
+
+```json
+{"query":"{ status = error }","limit":10}
+```
+
+Search returns up to `limit` hits (default 20, maximum 100). Each item summarizes the trace ID, root service, operation, start time and duration in milliseconds where available. Check `limitReached` and `partial`. Pass `traceId` and the returned range to `grafana_trace` for the spans. For the plugin's nested match data, use `grafana_query` with a `traceql` model.
+
+```json
+{"query":"{} | rate() by (resource.service.name)","step":"30s","output":"summary"}
+```
+
+[TraceQL metrics](https://grafana.com/docs/tempo/latest/traceql/metrics-queries/) use the shared metric formats. The plugin decides whether a query is a search or a metric expression. Standard time/number frames preserve timestamps, labels, values, special numeric values and returned exemplars. A response without frames yields an empty item list. Installed plugin versions and backend configuration determine support. An unsupported response never triggers a second POST.
+
+For an existing trace ID, go directly to `grafana_trace`.
+
 1. Find a trace ID in the Loki logs or use `extract` to isolate matching fragments. Prefer a sampled request when logs include a sampling flag.
-2. Call `grafana_trace` with `{"traceId":"0123456789abcdef0123456789abcdef","from":"now-15m","to":"now"}`. IDs have 16 or 32 hex digits. Pass a Tempo name or UID as `datasource` if there is no single or default Tempo source.
+2. Call `grafana_trace` with `{"traceId":"0123456789abcdef0123456789abcdef","from":"now-15m","to":"now"}`. 16- and 32-digit hexadecimal IDs retain their length. For 17–31 digits, the tool restores leading zeros to 32 before lookup. Pass a Tempo name or UID as `datasource` if there is no single or default Tempo source.
 3. Check `services` for the total number of named services and `serviceNames` for the first 25 distinct names across the trace. Browse `operations.items` for all services, ordered by error count and then longest span. Use `page` and `limit` as for alerts.
 4. Repeat with a 16-digit hexadecimal `spanId` for attributes, events and parent details. IDs match regardless of case and retain their original spelling. The same `page` and `limit` now apply to direct child IDs in `children`, ordered by start time then ID. Check `childrenTotal` and follow `nextPage` when present.
 
@@ -129,7 +169,7 @@ A missing trace returns `found: false`. Check the range and sampling. A missing 
 
 ### Finding a dashboard without a URL
 
-Use `grafana_dashboards` for each step. Browsing and searching return only names and UIDs. Opening a dashboard lists panel IDs and titles. Neither step runs datasource queries.
+Use `grafana_dashboards` for each step. The default text listing shows names and UIDs. JSON adds folder identifiers, tags and any update time or panel count provided by search. No extra dashboards are opened for these fields. Opening a dashboard lists panel IDs and titles. Neither step runs datasource queries.
 
 | Arguments | Result |
 |-----------|--------|
@@ -141,9 +181,24 @@ Use `grafana_dashboards` for each step. Browsing and searching return only names
 | `{"uid":"shop"}` | A single dashboard URL and the index of its visualizations |
 | `{"uid":"shop","tab":"Overview"}` | The index for one tab and a URL that preserves it |
 
-Use a folder UID or a unique name fragment. A slash can be part of a folder name. Ambiguous names return candidates and their parent folders. To descend another level, pass a child's UID as `folder`. Search covers titles and tags only. A name match alone does not establish which team owns a dashboard.
+Use a folder UID or a unique name fragment. A slash can be part of a folder name. Ambiguous names return candidates and their parent folders. To descend another level, pass a child's UID as `folder`. The catalog indexes titles and tags. To search stored queries, use [dashboard inspection](#batch-and-inspect-dashboards).
 
 Browse and search return up to 100 entries per page. Counts apply to the current page. When more results are available, repeat the same filters with the indicated `page`. To open a dashboard, start a new call with its `uid` or `url`, optionally adding `tab` or `panel`. Use the original URL when you have time or variable selections to preserve.
+
+### Batch and inspect dashboards
+
+| Tool | Arguments | Result |
+| --- | --- | --- |
+| `grafana_dashboards` | `{"uids":["shop","api"],"variables":true}` | Variable metadata for both dashboards. Omit `variables` to list their panels, tags, panel counts and available update times. |
+| `grafana_dashboards` | `{"uid":"shop","inspect":true}` | Saved targets grouped by panel, including hidden targets, datasource references and metric name hints. |
+| `grafana_dashboards` | `{"folder":"web","datasource":"prometheus","contains":"_value"}` | Inspect one page of dashboard definitions for matching targets. |
+| `grafana_panel` | `{"url":"https://grafana.example.com/d/shop","panels":[12,13],"inspect":true}` | Full saved models for two selected panels. Omit `inspect` to execute them. |
+
+Pass up to ten UIDs or ten panel IDs. Repeated IDs are read once, in first-seen order. Calls share settings, a clock and a deadline. Panel batches share a dashboard and reuse identical resolved queries. HTTP requests stay serialized. Check individual errors even after a successful call. Use a single selection for dropdown options, annotations, links or screenshots. For a panel batch use a dashboard URL without `viewPanel`.
+
+`datasource` and `contains` imply inspection. They match the **same target** by exact source UID, name or type and by substring of the saved query model, both case-insensitive. Scope with `uid`, `url`, `uids`, or search by title, tag or folder. A search inspects at most ten candidates per page. Follow `nextPage` even if `items` is empty. `scanned` counts candidates on that page. An uninspected library or an access error can appear without matching panels.
+
+Auditing never executes queries or loads dropdown options. `metricNames` contains literal hints from common PromQL expressions and saved metric or measurement fields. Dynamic names and arbitrary plugin syntax may be absent. `notVisible` means an explicit source was absent from the current catalog. `variable` and `unresolved` flag references that need more context. Check `uninspectedLibraries` and use `grafana_panel` with `inspect: true` to inspect a library panel's actual model.
 
 ### Dashboard filters and annotations
 
@@ -157,6 +212,7 @@ Pass a dashboard `uid` or `url` to `grafana_dashboards` with **one** of these op
 | `{"uid":"shop","annotations":true,"panel":13,"from":"now-6h","vars":{"env":"prod"}}` | Saved event markers applicable to this visualization during the last six hours |
 
 - Supply `tab` or `panel` to narrow the scope. Explicit `vars` override URL values, which take precedence over saved selections. For option and annotation queries, explicit `from` and `to` override URL times and otherwise default to the last hour. Pass the same time range and selections to the panel when comparing results.
+- Check `selectedBy` on nonempty, non-All filter selections. It identifies `saved`, `url` or `vars` as the origin of `current`. Constants, intervals and datasource choices are excluded. Verify scope before interpreting results. GrafanaNav never changes a selection to All automatically.
 - Variable metadata omits saved option lists. A lookup returns up to 500 values with `total` and `truncated`. Large variable responses use the same 32 KiB temporary-file handling as inspection. Custom, constant, interval and datasource variables use local metadata. Datasource names support literal filters with optional anchors or a trailing `.*`.
 - A query variable can use Prometheus or Loki `label_values(selector, label)`. Select dependencies explicitly if All would require loading another dropdown. Unsupported queries and complex regex filters produce a diagnostic with the variable name and saved query.
 - Annotations come from enabled native Grafana and Prometheus definitions. A hidden control can still be enabled. Positive samples within one evaluation step of each other form a region per series. `useValueForTime` reads timestamps in milliseconds. The source line includes the evaluation step because automatic resolution can differ from the browser. The response lists up to 200 events within a 24,000-byte event budget and reports limits, unsupported sources and individual failures. No markers are written.
@@ -255,14 +311,15 @@ Each section identifies its UTC window, series labels, warnings and any missing 
 
 ### Metric results
 
-`prom_query`, metric `loki_query` and `grafana_panel` share the same `output` options. Both formats use the same datasource response. Log lines keep their usual format.
+`prom_query`, metric `loki_query`, TraceQL metrics and `grafana_panel` support `compact` and `summary`. Both formats use the same datasource response. Log lines keep their usual format.
 
 - `compact` returns the complete series inline up to 32 KiB of UTF-8. Larger reports go to a private JSON file.
 - `summary` returns per-series statistics and always saves the original metric samples in a private JSON file. If the report and file notice together exceed 32 KiB, the reply gives the file location. Inspect the samples to check timing, gaps and repeated peaks.
+- `prom_query` also supports `output: "labels"`. Each row represents one series, with `null` for an absent label and `""` for an empty value. The table preserves combinations across labels and archives samples. Use `group by` and `instant: true` for distinct current combinations. Limit very wide results to one million table cells.
 
-Each call that saves metrics returns one absolute `File` path on the MCP host. The JSON contains `output`, the full report in `text` and a `queries` array covering all successful metric targets and time windows. Each entry includes the resolved expression, datasource UID, absolute times, step when supplied, panel and query IDs when applicable, and the original `data.result` with timestamps, labels, values and histograms. Warnings and partial coverage stay with their query. Failed targets and missing series appear in `text`. Links and screenshots remain in the tool reply.
+Each text call that saves metrics returns one absolute `File` path on the MCP host. The JSON contains `output`, the full report in `text` and a `queries` array covering all successful metric targets and time windows. Each entry includes the resolved expression, datasource UID, absolute times, step when supplied, panel and query IDs when applicable, and the original `data.result` with timestamps, labels, values and histograms. Warnings and partial coverage stay with their query. Failed targets and missing series appear in `text`. Links and screenshots remain in the tool reply.
 
-The file uses the same system temporary directory and permissions as raw queries. It can contain sensitive query data, including log lines for mixed panels. Delete it when finished. Log-only calls, inspection and review links alone do not create metric files.
+The file uses the same system temporary directory and permissions as raw queries. It can contain sensitive query data, including log lines for mixed panels. Delete it when finished. Single log-only text calls, inspection and review links alone do not create metric files. Large JSON results and oversized batches can still produce private files.
 
 For example, call `prom_query` with these arguments.
 
@@ -340,7 +397,7 @@ Deleting the folder is harmless: the cookies are read again from the browser.
 ## Limits
 
 - Requests that Grafana does not answer within 60s (or tool calls exceeding 120s) are aborted with an error, so a hung request cannot block later calls. Multi-day ranges split into sub-windows stop at 24 windows or at the call deadline and return what was collected, ending with a `PARTIAL RESULT` notice stating the covered range.
-- Specialized Loki and Prometheus queries go through Grafana's datasource proxy (`/api/datasources/proxy/uid/<uid>/` followed by `loki/api/v1/` or `api/v1/`). Raw queries and fixed Tempo trace lookups use Grafana's datasource query endpoint. Both are subject to Grafana permissions and server limits.
+- Specialized Loki and Prometheus queries go through Grafana's datasource proxy (`/api/datasources/proxy/uid/<uid>/` followed by `loki/api/v1/` or `api/v1/`). Raw queries and both Tempo tools use Grafana's datasource query endpoint. Both paths are subject to Grafana permissions and server limits.
 - Up to 5000 log lines per call; page with the `to` (or `from`) given in the footer. Loki's `end` is exclusive, so going backward the footer gives the last timestamp plus 1 ns: lines that share the boundary timestamp are then repeated instead of skipped.
 - `extract` is applied to the first 100000 characters of each line.
 - `loki_labels` and `prom_labels` list up to 500 names or values per call.
@@ -350,6 +407,6 @@ Deleting the folder is harmless: the cookies are read again from the browser.
 
 GrafanaNav helps an investigator discover what is available, select one relevant source or visualization and examine the evidence. The caller decides what to query next and whether a result indicates an anomaly. The server keeps defaults predictable, preserves returned samples and individual log lines, and makes incomplete coverage visible.
 
-When changing behavior, compare the existing workflow and viable alternatives on the same input. Explain which option best preserves the evidence, what it costs and how to reproduce the checks. The [metric output decision](docs/decisions/0001-metric-output.md) shows why two different timelines can produce identical statistics.
+When changing behavior, compare the existing workflow and viable alternatives on the same input. Explain which option best preserves the evidence, what it costs and how to reproduce the checks. The [tool discovery comparison](docs/decisions/0002-tool-discovery.md) measures the cost of examples in the MCP catalog. The [metric output decision](docs/decisions/0001-metric-output.md) shows why two different timelines can produce identical statistics.
 
 Start with the [contribution guide](CONTRIBUTING.md), [architecture](docs/ARCHITECTURE.md) and [verification guide](docs/TESTING.md). See also the [code of conduct](CODE_OF_CONDUCT.md) and [license](LICENSE).

@@ -238,3 +238,26 @@ test('annotation deadline preserves previous results and skips further requests'
     await other.close();
   }
 });
+
+test('selection provenance follows variable overrides and omits All, blank and constant values', async () => {
+  const before = dataCalls().length;
+  const batch = JSON.parse(await call({ uids: ['shop', 'typed'], variables: true }));
+  assert.equal(batch.items[0].variables[0].selectedBy, 'saved');
+  assert.equal(batch.items[0].variables.find(v => v.name === 'constant').selectedBy, undefined);
+  const args = { url, variables: true };
+  assert.equal(JSON.parse(await call(args)).variables[0].selectedBy, 'url');
+  for (const namespace of ['$__all', ['All'], '', ['prod']]) {
+    const rows = JSON.parse(await call({ ...args, vars: { namespace, env: 'qa' } })).variables;
+    assert.equal(rows[0].selectedBy, 'vars');
+    assert.equal(rows.find(v => v.name === 'namespace').selectedBy, namespace[0] === 'prod' ? 'vars' : undefined);
+  }
+  assert.equal(dataCalls().length, before);
+});
+
+test('structured annotations return only the displayed event fields and failures', async () => {
+  const out = JSON.parse(await call({ uid: 'failure', annotations: true, ...range, format: 'json' }));
+  assert.ok(out.events.length > 0);
+  assert.equal(out.failed, 2);
+  assert.ok(out.warnings.length >= 2);
+  assert.equal(typeof out.events[0].time, 'number');
+});

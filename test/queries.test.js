@@ -25,6 +25,11 @@ before(async () => {
     if (pathname.endsWith('/values')) return json(res, { data: ['up', 'http_requests_total'] });
     if (searchParams.get('query') === 'bad(') return json(res, { status: 'error', error: 'parse error at 1:4' }, 400);
     if (searchParams.get('query') === 'error') return json(res, { status: 'error', error: 'too many samples' });
+    if (searchParams.get('query') === 'pairs') return json(res, { data: { resultType: 'vector', result: [
+      { metric: { slot: 'east', topic: 'orders' }, value: [1760000000, '1'] },
+      { metric: { slot: 'east', topic: '' }, value: [1760000000, '2'] },
+      { metric: { slot: 'west' }, value: [1760000000, '3'] },
+    ] } });
     if (pathname.endsWith('/query')) {
       return json(res, { data: { resultType: 'vector', result: [{ metric: { job: 'shop' }, value: [1760000120.123, '1'] }] } });
     }
@@ -371,4 +376,44 @@ test('the UTF-8 limit covers all comparison windows together', async () => {
   assert.ok(saved.text.length < 32768 && Buffer.byteLength(saved.text) > 32768);
   assert.ok(saved.text.includes(single));
   assert.match(saved.text, /\[-2h\]/);
+});
+
+test('label tables preserve combinations, absent and empty values and save exact samples from one instant query', async () => {
+  const args = { query: 'pairs', instant: true, output: 'labels' };
+  const out = await call('prom_query', args);
+  assert.equal(last().path, api + 'metrics/api/v1/query');
+  const n = grafana.requests.length;
+  const data = JSON.parse(await call('prom_query', { ...args, format: 'json' }));
+  assert.equal(grafana.requests.length, n + 1);
+  assert.deepEqual(data.queries[0].columns, ['slot', 'topic']);
+  assert.deepEqual(data.queries[0].rows, [['east', 'orders'], ['east', ''], ['west', null]]);
+  assert.deepEqual(JSON.parse(out.split('\n')[0]).rows, data.queries[0].rows);
+  const saved = JSON.parse(await readFile(data.file, 'utf8'));
+  assert.deepEqual(saved.queries[0].data.result.map(s => s.value[1]), ['1', '2', '3']);
+  assert.equal(data.queries[0].data, undefined);
+  assert.equal(saved.output, 'labels');
+});
+
+test('JSON covers discovery, summaries, large responses, partial comparisons and pinned review links', async () => {
+  const format = 'json';
+  const labels = JSON.parse(await call('prom_labels', { format, label: '__name__', contains: 'HTTP' }));
+  assert.deepEqual(labels.items, ['http_requests_total']);
+  const sources = JSON.parse(await call('prom_datasources', { format }));
+  assert.equal(sources.datasources.find(ds => ds.used).uid, 'metrics');
+  const args = { format, query: 'up', ...range };
+  const summary = JSON.parse(await call('prom_query', { ...args, output: 'summary' }));
+  assert.equal(summary.queries[0].summary[0].avg, 4);
+  assert.equal(summary.queries[0].summary[0].points, 3);
+  assert.equal(summary.queries[0].warnings.length, 1);
+  assert.ok(summary.file);
+  const large = JSON.parse(await call('prom_query', { ...args, query: 'many' }));
+  assert.ok(large.bytes > 32768);
+  assert.equal(JSON.parse(await readFile(large.file, 'utf8')).queries[0].data.result.length, 200);
+  const compared = JSON.parse(await call('prom_query', { ...args, query: 'changes', compare: ['1d', '7d'] }));
+  assert.match(compared.text, /outside retention/);
+  assert.equal(compared.queries.length, 2);
+  const link = JSON.parse(await call('prom_query', { ...args, reviewOnly: true, focus: { at: range.from } }));
+  assert.equal(new URL(link.links.url).pathname, '/grafana/explore');
+  assert.ok(link.links.focus);
+  assert.deepEqual(link.queries, []);
 });

@@ -1,3 +1,4 @@
+import { jsonResult } from './files.js';
 import { grafana } from './grafana.js';
 import { promQuery } from './prometheus.js';
 import { notices } from './results.js';
@@ -99,7 +100,7 @@ function eventLine({ time, timeEnd, source, panelId, title, text, tags }) {
   ].filter(Boolean).join('  ·  ').replace(/[\r\n]+/g, ' ');
 }
 
-export async function dashboardAnnotations(ctx, range) {
+export async function dashboardAnnotations(ctx, range, format) {
   const definitions = ctx.annotations?.list ?? ctx.annotations ?? [];
   const events = [], warnings = [];
   let queried = 0, disabled = 0, failed = 0;
@@ -142,5 +143,10 @@ export async function dashboardAnnotations(ctx, range) {
     shown++;
   }
   if (shown < events.length) warnings.push(`Warning: showing ${shown} of ${events.length} events. Narrow the range.`);
+  if (format) return jsonResult({
+    dashboard: ctx.title, queried, disabled, failed, warnings, total: events.length,
+    events: events.slice(0, shown).map(({ time, timeEnd, source, panelId, title, text, tags }) =>
+      ({ time, timeEnd, source, panelId, title, text, tags })),
+  }, format);
   return [...lines, ...warnings].join('\n');
 }

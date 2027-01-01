@@ -138,7 +138,7 @@ async function history(args, now, deadline) {
 export async function grafanaAlerts(args) {
   const now = Date.now(), deadline = now + callTimeoutMs();
   const mode = args.mode ?? (args.rule ? 'rules' : 'active');
-  if (mode === 'history') return jsonResult(await history(args, now, deadline));
+  if (mode === 'history') return jsonResult(await history(args, now, deadline), args.format);
   if (args.from || args.to) throw new Error('from and to require mode="history".');
-  return jsonResult(await current({ ...args, mode }, deadline));
+  return jsonResult(await current({ ...args, mode }, deadline), args.format);
 }

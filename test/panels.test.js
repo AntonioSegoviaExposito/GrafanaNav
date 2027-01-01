@@ -75,7 +75,8 @@ function handler(req, res, u) {
   } } });
   if (path.endsWith('/label/job/values')) return json(res, { data: ['a.b', 'shop'] });
   if (path.endsWith('/loki/api/v1/query_range')) {
-    const line = 'test line ' + 'x'.repeat(1500) + ' timeout';
+    const length = u.searchParams.get('query').includes('large') ? 10000 : 1500;
+    const line = 'test line ' + 'x'.repeat(length) + ' timeout';
     const values = [['1760000000000000000', line], ['1760000000000000001', line]];
     return json(res, { data: { resultType: 'streams', result: [{ stream: { app: 'test' }, values }] } });
   }
@@ -319,4 +320,58 @@ test('a log panel returns repeated entries in full with one query', async () => 
   assert.doesNotMatch(lines, /File: /);
   assert.equal(lines.match(/test line x{1500} timeout/g).length, 2);
   assert.equal(queries().length, before + 1);
+});
+
+test('dashboard audit uses literal PromQL hints and flags invisible sources without running targets', async () => {
+  const n = grafana.requests.length;
+  const audit = args => run({ inspect: true, ...args }, 'grafana_dashboards').then(JSON.parse);
+  const index = await audit({});
+  assert.equal(index.panels.length, 4);
+  const first = index.panels[0];
+  assert.deepEqual(first.targets[0].metricNames, ['http_total']);
+  assert.equal(first.targets[0].datasource.name, 'Metrics');
+  assert.equal(first.targets[1].hidden, true);
+  const filtered = await audit({ datasource: 'PROMETHEUS', contains: 'status=~"4.."' });
+  assert.deepEqual(filtered.panels.map(p => p.id), [6]);
+  assert.deepEqual(filtered.panels[0].targets.map(t => t.refId), ['A']);
+  const classic = await audit({ url: base + '/d/classic' });
+  assert.equal(classic.panels[0].targets[0].datasource.uid, 'p');
+  assert.equal(classic.panels[0].targets[2].datasource.status, 'notVisible');
+  assert.ok(!grafana.requests.slice(n).some(r => /proxy|library|render|ds\/query/.test(r.path)));
+});
+
+test('selected panel batches share the dashboard and reuse equivalent queries across references', async () => {
+  const root = base + '/d/shop?var-search=timeout';
+  const n = grafana.requests.length;
+  const out = await run({ url: root, panels: [3, 4, 3, 777] });
+  // Both panels show the two original occurrences from a single Loki response.
+  assert.equal(out.match(/test line/g).length, 4);
+  assert.match(out, /#777  ERR/);
+  const calls = grafana.requests.slice(n);
+  assert.equal(calls.filter(r => r.path.includes('/dashboards/shop')).length, 1);
+  assert.equal(calls.filter(r => r.path.endsWith('/query_range')).length, 1);
+  assert.equal(calls.filter(r => r.path.endsWith('/logs-view')).length, 1);
+  const count = queries().length;
+  const inspected = JSON.parse(await run({ panels: [6, 1, 777], inspect: true }));
+  assert.equal(inspected.items[0].targets.length, 3);
+  assert.equal(inspected.items[1].id, 1);
+  assert.match(inspected.items[2].error, /not found/);
+  assert.equal(queries().length, count);
+  const data = JSON.parse(await run({ panels: [6, 2], format: 'json' }));
+  assert.deepEqual(data.queries.map(q => [q.panelId, q.refId]), [[6, 'A'], [6, 'B'], [2, 'A']]);
+  assert.match(data.text, /invalid query/);
+  const start = grafana.requests.length;
+  for (const args of [{ panel: 1 }, { url: root + '&viewPanel=1' }, { link: true }, { panels: [] }, { panels: Array(11).fill(6) }]) {
+    const response = await client.callTool({ name: 'grafana_panel', arguments: { url, panels: [6], ...args } });
+    assert.ok(response.isError);
+  }
+  assert.equal(grafana.requests.length, start);
+});
+
+test('oversized log batches retain every occurrence and do not claim to have saved metric samples', async () => {
+  const out = await run({ panels: [3, 4], vars: { search: 'large' }, output: 'summary' });
+  assert.match(out, /too large/);
+  assert.doesNotMatch(out, /Statistics|metric samples/);
+  const stored = JSON.parse(await readFile(out.split('\nFile: ')[1], 'utf8'));
+  assert.equal(stored.text.match(/test line x{10000} timeout/g).length, 4);
 });

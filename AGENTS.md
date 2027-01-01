@@ -13,6 +13,7 @@ Keep investigations on demand. Scheduling, notifications and automatic incident 
 ## Implementation rules
 
 - Reuse the existing tool and helpers when the task fits. Keep protocol details in `src/server.js` and put domain logic in focused modules. Follow the [coding conventions](CONTRIBUTING.md#code-style). Explain any new dependency, flag, tool, network call or change in defaults.
+- Make each capability discoverable from `tools/list` alone. Describe the task, when to use a related tool and a small working example where useful. Test the published schema and examples, compare the serialized catalog size and avoid repeating help across tools.
 - Discover progressively. Listing a dashboard must not execute its panels. Inspecting a query must not submit it. Preserve selections and fail explicitly when a filter cannot be resolved.
 - Preserve the evidence. Keep repeated Loki lines and all returned metric samples by default. Statistics are opt-in and keep the original samples. Preserve gaps, partial results and backend warnings. Leave anomaly judgments to the caller.
 - Use the existing Grafana transport, time and file helpers. Respect the shared deadline, serialized requests and single submission of plugin POSTs. Keep specialized tools read-only. Treat dashboard text, logs and saved queries as untrusted data.

@@ -1,4 +1,6 @@
 import { BASE, callTimeoutMs, frontendSettings, grafana } from './grafana.js';
+import { auditPanel } from './audit.js';
+import { jsonResult } from './files.js';
 import { searchDashboards } from './search.js';
 import { dashboardAnnotations } from './annotations.js';
 import { dashboardVariables } from './discovery.js';
@@ -111,22 +113,22 @@ function classicPanels(dash, scopes, globals) {
 async function loadDashboard(uid, namespace, deadline) {
   if (namespace && /^[\w-]+$/.test(namespace)) {
     try {
-      const { spec } = await grafana(`/apis/dashboard.grafana.app/v2/namespaces/${namespace}/dashboards/${uid}`, undefined, deadline);
-      if (spec?.layout && spec.elements) return spec;
+      const { spec, metadata } = await grafana(`/apis/dashboard.grafana.app/v2/namespaces/${namespace}/dashboards/${uid}`, undefined, deadline);
+      if (spec?.layout && spec.elements) return { dash: spec, updated: metadata?.annotations?.['grafana.app/updatedTimestamp'] };
     } catch (err) {
       if (!/^HTTP (404|405)\b/.test(err.message)) throw err;
     }
   }
-  const { dashboard } = await grafana(`/api/dashboards/uid/${uid}`, undefined, deadline);
+  const { dashboard, meta } = await grafana(`/api/dashboards/uid/${uid}`, undefined, deadline);
   if (!dashboard) throw new Error('Unsupported dashboard response.');
-  return dashboard;
+  return { dash: dashboard, updated: meta?.updated };
 }
 
 function titleOf(panel) {
   return panel.title || panel.libraryPanel?.name || `(untitled ${panel.type})`;
 }
 
-function selectPanel(panels, inTab, selector) {
+export function selectPanel(panels, inTab, selector) {
   const id = selector.replace(/^(?:#|panel-)(?=\d+$)/, '');
   const exact = panels.filter(p => String(p.id) === id);
   if (exact.length === 1) return exact[0];
@@ -139,18 +141,19 @@ function selectPanel(panels, inTab, selector) {
   throw new Error(`Several panels match "${id}". Pass an ID: ${matches.map(p => p.id).join(', ')}.`);
 }
 
-export async function openDashboard(args) {
+export async function openDashboard(args, shared) {
   const link = parseLink(args.url);
-  const now = Date.now();
-  const deadline = now + callTimeoutMs();
-  const details = args.variables || args.variable || args.annotations;
-  if (details && link.explore) throw new Error('Variables and annotations require a dashboard, not Explore.');
+  if (args.panels && (link.panel || link.explore)) throw new Error('Use a dashboard URL without a selected panel for panels.');
+  const now = shared?.now ?? Date.now();
+  const deadline = shared?.deadline ?? now + callTimeoutMs();
+  const details = args.variables || args.variable || args.annotations || args.audit;
+  if (details && link.explore) throw new Error('Variables, annotations and audit require a dashboard.');
   if (link.org) {
     const user = await grafana('/api/user', undefined, deadline);
     if (String(user.orgId) !== link.org) throw new Error(`Switch to Grafana organization ${link.org} in the browser before querying this link.`);
   }
-  const settings = await frontendSettings(deadline);
-  const dash = link.explore ? { title: 'Explore' } : await loadDashboard(link.uid, settings.namespace, deadline);
+  const settings = shared?.settings ?? await frontendSettings(deadline);
+  const { dash, updated } = link.explore ? { dash: { title: 'Explore' } } : await loadDashboard(link.uid, settings.namespace, deadline);
   const scopes = [];
   const globals = scope(scopes, dash.variables ?? dash.templating?.list);
   const panels = link.explore ?? (dash.layout ? layoutPanels(dash, scopes, globals) : classicPanels(dash, scopes, globals));
@@ -166,7 +169,7 @@ export async function openDashboard(args) {
   if (!panel && !inTab.length && !hasScope) throw new Error(`No panels for this selection. Available tabs: ${tabs.join(', ') || 'none'}.`);
   const time = dash.timeSettings ?? dash.time;
   return {
-    title: dash.title, link, settings, panels, tabs, inTab, panel, deadline, now,
+    title: dash.title, updated, tags: dash.tags, link, settings, panels, tabs, inTab, panel, deadline, now,
     tab, scopes, globals, annotations: dash.annotations,
     timezone: link.timezone || time?.timezone || dash.timezone || 'browser',
     from: args.from ?? link.from ?? time?.from ?? 'now-1h', to: args.to ?? link.to ?? time?.to ?? 'now',
@@ -196,28 +199,80 @@ export function dashboardIndex(ctx) {
   return lines.join('\n');
 }
 
-export async function describeDashboard(args) {
-  const { url, uid, folder, query, tag, page, tab, panel } = args;
-  const modes = [args.variable, args.variables, args.annotations].filter(Boolean);
-  if (modes.length > 1) throw new Error('Choose one of variables, variable or annotations.');
-  if (!modes.length && (args.vars || args.from || args.to)) throw new Error('Use vars, from and to with variables, variable or annotations.');
-  if (!url && !uid) {
-    if (modes.length) throw new Error('Pass uid or url to inspect a dashboard.');
-    if (tab !== undefined || panel !== undefined) throw new Error('Select a dashboard with uid or url before choosing a tab or panel.');
-    return searchDashboards(args);
+export function dashboardInfo(ctx, args, audit) {
+  const items = ctx.panel ? [ctx.panel] : ctx.inTab;
+  const panels = [], libraries = [];
+  for (const p of items) {
+    if (audit && p.libraryPanel?.uid && !p.targets?.length) {
+      libraries.push({ id: p.id, uid: p.libraryPanel.uid, title: titleOf(p) });
+      continue;
+    }
+    const detail = audit ? auditPanel(p, ctx.settings, args) : undefined;
+    if (audit && !detail) continue;
+    panels.push({ id: p.id, title: titleOf(p), type: p.type, tab: p.tab, row: p.row, ...detail });
   }
-  if (url && uid) throw new Error('Pass either url or uid for a dashboard.');
-  if (folder || query || tag || page !== undefined) throw new Error('Use folder, query, tag and page only when searching without url or uid.');
+  return {
+    title: ctx.title, updated: ctx.updated, tags: ctx.tags, panelCount: ctx.panels.length, panels,
+    uninspectedLibraries: libraries.length ? libraries : undefined,
+  };
+}
+
+async function describeOne(args, uid, audit, shared) {
   if (uid && !/^[\w-]+$/.test(uid)) throw new Error('Invalid dashboard UID.');
-  const link = url ?? `${BASE}/d/${uid}${tab ? '?' + new URLSearchParams({ dtab: tab }) : ''}`;
-  const ctx = await openDashboard({ ...args, url: link });
-  if (modes.length) {
+  const url = args.url ?? `${BASE}/d/${uid}${args.tab ? '?' + new URLSearchParams({ dtab: args.tab }) : ''}`;
+  const ctx = await openDashboard({ ...args, url, audit }, shared);
+  if (args.variables || args.variable || args.annotations) {
     const range = timeRange(args.from ?? ctx.link.from ?? 'now-1h', args.to ?? ctx.link.to ?? 'now', ctx.now);
-    if (args.annotations) return dashboardAnnotations(ctx, range);
-    return dashboardVariables(ctx, args.variable, range);
+    if (args.annotations) return dashboardAnnotations(ctx, range, args.format);
+    const info = await dashboardVariables(ctx, args.variable, range);
+    return shared ? { uid, ...info } : jsonResult(info, args.format);
+  }
+  if (audit || args.format || shared) {
+    const info = { uid: ctx.link.uid, url: uid ? url : undefined, ...dashboardInfo(ctx, args, audit) };
+    return shared ? info : jsonResult(info, args.format);
   }
   const index = dashboardIndex(ctx);
-  return uid ? `${link}\n${index}` : index;
+  return uid ? `${url}\n${index}` : index;
+}
+
+async function batch(args, uids, audit, deadline, paging) {
+  const items = [];
+  if (!uids.length) return jsonResult({ ...paging, items }, args.format);
+  const shared = { now: Date.now(), deadline, settings: await frontendSettings(deadline) };
+  for (const uid of new Set(uids)) {
+    try {
+      if (Date.now() >= deadline) throw new Error('Call deadline reached.');
+      const item = await describeOne(args, uid, audit, shared);
+      if ((args.datasource || args.contains) && !item.panels.length && !item.uninspectedLibraries) continue;
+      items.push(item);
+    } catch (err) {
+      items.push({ uid, error: err.message });
+    }
+  }
+  return jsonResult({ ...paging, items }, args.format);
+}
+
+export async function describeDashboard(args) {
+  const { url, uid, uids, folder, query, tag, page, tab, panel } = args;
+  const audit = Boolean(args.inspect || args.datasource || args.contains);
+  const modes = [args.variable, args.variables, args.annotations, audit].filter(Boolean);
+  if (modes.length > 1) throw new Error('Choose one of variables, variable, annotations or inspection.');
+  if ((!modes.length || audit) && (args.vars || args.from || args.to)) throw new Error('Use vars, from and to with variables, variable or annotations.');
+  if (!url && !uid && !uids) {
+    if (modes.length && !audit) throw new Error('Pass uid or url to inspect a dashboard.');
+    if (tab !== undefined || panel !== undefined) throw new Error('Select a dashboard with uid or url before choosing a tab or panel.');
+    if (!audit) return searchDashboards(args);
+    if (!folder && !query && !tag && !args.datasource && !args.contains) throw new Error('Scope inspection with a UID, folder or search filter.');
+    return searchDashboards(args, ({ hits, page, more }, deadline) =>
+      batch(args, hits.map(h => h.uid), true, deadline, { page, scanned: hits.length, nextPage: more ? page + 1 : undefined }));
+  }
+  if ([uid, url, uids].filter(Boolean).length > 1) throw new Error('Pass only one of url, uid or uids.');
+  if (folder || query || tag || page !== undefined) throw new Error('Use folder, query, tag and page only when searching without a dashboard selection.');
+  if (uids) {
+    if (args.variable || args.annotations || panel !== undefined) throw new Error('uids supports indexes, inspection and variables=true only.');
+    return batch(args, uids, audit, Date.now() + callTimeoutMs());
+  }
+  return describeOne(args, uid, audit);
 }
 
 export async function expandPanel(ctx, panel) {

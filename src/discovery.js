@@ -1,4 +1,3 @@
-import { jsonResult } from './files.js';
 import { currentValue, labelOptions, tokens, variableQuery, variableResolver } from './variables.js';
 
 export const MAX_VALUES = 500;
@@ -9,10 +8,17 @@ function metadata(ctx, v, { tab, row }) {
     const name = match[1] ?? match[3] ?? match[4];
     if (!name.startsWith('__')) dependencies.add(name);
   }
+  const current = currentValue(ctx, v) ?? null;
+  const selected = [current].flat();
+  const all = selected.includes('$__all') ||
+    (v.includeAll && (selected.includes('All') || (v.allValue && selected.includes(v.allValue))));
+  const source = ctx.overrides.has(v.name) ? 'vars' : !v.skipUrlSync && ctx.variables.has(v.name) ? 'url' : 'saved';
   return {
     name: v.name, label: v.label && v.label !== v.name ? v.label : undefined,
     scope: row != null ? 'row' : tab != null ? 'tab' : 'dashboard', tab, row,
-    type: v.type ?? (v.query ? 'query' : 'unknown'), current: currentValue(ctx, v) ?? null,
+    type: v.type ?? (v.query ? 'query' : 'unknown'), current,
+    selectedBy: !all && selected.some(x => x != null && x !== '') &&
+      !['constant', 'interval', 'datasource'].includes(v.type) ? source : undefined,
     multi: v.multi || undefined, includeAll: v.includeAll || undefined,
     allValue: v.allValue, hide: v.hide && v.hide !== 'dontHide' ? v.hide : undefined,
     dependsOn: dependencies.size ? [...dependencies] : undefined,
@@ -64,7 +70,7 @@ export async function dashboardVariables(ctx, name, range) {
       if (!name || v.name === name) entries.push({ scope, v, info: metadata(ctx, v, scope) });
     }
   }
-  if (!name) return jsonResult({ dashboard: ctx.title, variables: entries.map(e => e.info) });
+  if (!name) return { dashboard: ctx.title, variables: entries.map(e => e.info) };
   if (!entries.length) throw new Error(`Variable "${name}" not found in this selection. Use variables=true.`);
   if (entries.length > 1) {
     const scopes = entries.map(({ info }) => [info.scope, info.tab, info.row].filter(Boolean).join(' / '));
@@ -74,7 +80,7 @@ export async function dashboardVariables(ctx, name, range) {
   try {
     const values = await options(ctx, scope, v, info.type, range);
     if (values.some(x => x == null || typeof x === 'object')) throw new Error('Unsupported option format.');
-    return jsonResult({ ...info, total: values.length, truncated: values.length > MAX_VALUES, values: values.slice(0, MAX_VALUES).map(String) });
+    return { ...info, total: values.length, truncated: values.length > MAX_VALUES, values: values.slice(0, MAX_VALUES).map(String) };
   } catch (err) {
     throw new Error(`Variable ${name} (${info.type}): ${err.message} Saved query: ${JSON.stringify(variableQuery(v) ?? null)}`);
   }

@@ -11,26 +11,26 @@ export function resolveSource(sources, name) {
   throw new Error(`Unknown datasource "${name}". Use grafana_datasources to list available UIDs.`);
 }
 
-export async function discoverSources({ datasource, type }) {
+export async function discoverSources({ datasource, type, format }) {
   const { sources } = await frontendSettings();
   const selected = datasource ? [resolveSource(sources, datasource)] : sources;
   const filter = type?.toLowerCase();
   const datasources = selected.filter(d => !filter || d.type.toLowerCase().includes(filter) || d.plugin?.toLowerCase().includes(filter));
-  return jsonResult({ count: datasources.length, datasources });
+  return jsonResult({ count: datasources.length, datasources }, format);
 }
 
-async function readRaw(res) {
-  const text = await responseText(res.body ?? []);
+async function readRaw(res, format) {
+  const text = await responseText(res.body ?? [], res.ok && format);
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${text}`);
   return text;
 }
 
-export async function rawQuery({ datasource, query, from = 'now-1h', to = 'now' }) {
+export async function rawQuery({ datasource, query, format, from = 'now-1h', to = 'now' }) {
   const deadline = Date.now() + callTimeoutMs();
   const { start, end } = timeRange(from, to);
   // Resolve against the current session, never a cached UID from a previous organization.
   const { sources } = await frontendSettings(deadline);
-  return submitQuery(resolveSource(sources, datasource), query, { start, end }, deadline, readRaw);
+  return submitQuery(resolveSource(sources, datasource), query, { start, end }, deadline, res => readRaw(res, format));
 }
 
 // Only the generic tool accepts arbitrary models. Specialized readers build their own target.

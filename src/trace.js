@@ -1,41 +1,6 @@
-import { resolveSource, submitQuery } from './datasource.js';
 import { jsonResult } from './files.js';
 import { frameRows, pageOf } from './frames.js';
-import { callTimeoutMs, frontendSettings } from './grafana.js';
-import { timeRange } from './time.js';
-
-function tempoSource(sources, name) {
-  const available = sources.filter(ds => ds.type === 'tempo');
-  if (name) return resolveSource(available, name);
-  if (!available.length) throw new Error('No visible Tempo datasource.');
-  if (available.length === 1) return available[0];
-  const selected = available.find(ds => ds.isDefault);
-  if (!selected) throw new Error('Several Tempo datasources. Choose a UID from grafana_datasources.');
-  return selected;
-}
-
-async function readTrace(res) {
-  if (res.status === 403) {
-    await res.body?.cancel();
-    throw new Error('Tempo access denied (HTTP 403). Check datasource permissions.');
-  }
-  let body;
-  try {
-    body = await res.json();
-  } catch (err) {
-    if (!(err instanceof SyntaxError)) throw err;
-    throw new Error(`Tempo returned invalid JSON (HTTP ${res.status}).`);
-  }
-  const result = body?.results?.A;
-  // Grafana can wrap Tempo's missing trace as HTTP 400 with a downstream 500.
-  if (/failed to get trace with id:.*Status: Not Found/i.test(result?.error ?? '') ||
-      ((res.status === 404 || result?.status === 404) && /trace.*not found/i.test(result?.error ?? body?.message))) return { rows: [] };
-  if (!res.ok || !result || result.error || result.status >= 400) {
-    throw new Error(`Tempo query failed (HTTP ${res.status}): ${result?.error ?? body?.message ?? 'invalid result'}`);
-  }
-  if (!Array.isArray(result.frames)) throw new Error('Missing Tempo data frames.');
-  return { rows: result.frames.flatMap(frameRows), partial: res.status === 206 || result.status === 206 };
-}
+import { requestTempo, normalizeTraceId } from './tempo.js';
 
 const isError = span => span.statusCode === 2 || span.statusCode === 'ERROR';
 const isRoot = span => !span.parentSpanID || /^0+$/.test(span.parentSpanID);
@@ -110,13 +75,9 @@ export function summarizeTrace(rows, args) {
 }
 
 export async function grafanaTrace(args) {
-  const now = Date.now(), deadline = now + callTimeoutMs();
-  const range = timeRange(args.from ?? 'now-1h', args.to ?? 'now', now);
-  const { sources } = await frontendSettings(deadline);
-  const ds = tempoSource(sources, args.datasource);
-  // The only model accepted here is a single Tempo lookup by hex ID.
-  const { rows, partial } = await submitQuery(ds, { queryType: 'traceId', query: args.traceId.toLowerCase() }, range, deadline, readTrace);
-  const summary = summarizeTrace(rows, args);
+  const traceId = normalizeTraceId(args.traceId);
+  const { frames, partial, ds } = await requestTempo(args, { queryType: 'traceId', query: traceId });
+  const summary = summarizeTrace(frames.flatMap(frameRows), { ...args, traceId });
   if (partial) summary.partial = true;
-  return jsonResult({ datasource: ds.uid, ...summary });
+  return jsonResult({ datasource: ds.uid, ...summary }, args.format);
 }

@@ -36,9 +36,10 @@ async function store(chunks, limit) {
   }
 }
 
-export async function responseText(chunks) {
+export async function responseText(chunks, format) {
   const { text, path, size } = await store(chunks, INLINE_BYTES);
   if (!path) return text;
+  if (format) return JSON.stringify({ file: path, bytes: size });
   return `Response too large to display (${size} bytes, limit ${INLINE_BYTES}). Full response saved on the MCP host. Read selectively.\nFile: ${path}`;
 }
 
@@ -46,6 +47,6 @@ export function saveJson(value) {
   return store([Buffer.from(JSON.stringify(value))], 0);
 }
 
-export function jsonResult(value) {
-  return responseText([Buffer.from(JSON.stringify(value))]);
+export function jsonResult(value, format) {
+  return responseText([Buffer.from(JSON.stringify(value))], format);
 }

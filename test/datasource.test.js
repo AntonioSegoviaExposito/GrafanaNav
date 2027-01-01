@@ -168,3 +168,13 @@ test('HTTP errors, login pages, redirects and rate limits never replay a raw que
   }
   assert.ok(!grafana.requests.some(r => r.path.endsWith('/elsewhere')));
 });
+
+test('format=json only changes a raw oversized response notice, never its contents or number of POSTs', async () => {
+  const n = posts.length;
+  const args = { datasource: 'warehouse-1', format: 'json', query };
+  assert.equal(await call('grafana_query', args), raw);
+  const file = JSON.parse(await call('grafana_query', { ...args, query: { scenario: 'large' } }));
+  assert.equal(file.bytes, Buffer.byteLength(big));
+  assert.equal(await readFile(file.file, 'utf8'), big);
+  assert.equal(posts.length, n + 2);
+});

@@ -17,7 +17,8 @@ export function focusText(focus) {
   return `Focus at ${iso(focus.at)} (${iso(focus.start)} → ${iso(focus.end)})`;
 }
 
-function links(title, url, range, focus) {
+function links(title, url, range, focus, format) {
+  if (format) return { url: url(range), focus: focus && url(focus) };
   const lines = [`${title}: ${url(range)}`];
   if (focus) lines.push(`${focusText(focus)}: ${url(focus)}`);
   return lines.join('\n');
@@ -63,7 +64,7 @@ export async function exploreLinks(ds, args, range, focus, deadline) {
       sortOrder: direction === 'forward' ? 'Ascending' : 'Descending',
     } };
   }
-  return links('Explore', r => exploreUrl(pane, r, TZ), range, focus);
+  return links('Explore', r => exploreUrl(pane, r, TZ), range, focus, args.format);
 }
 
 // Build both paths from validated route components. Never forward arbitrary URL parameters
@@ -83,13 +84,13 @@ export function panelTarget(ctx, panel, range, render = false) {
   return { path, params };
 }
 
-export function panelLinks(ctx, panel, range, focus) {
+export function panelLinks(ctx, panel, range, focus, format) {
   if (ctx.link.explore) {
     const pane = { datasource: panel.datasource, queries: panel.targets, panelsState: panel.panelsState };
-    return links('Explore', r => exploreUrl(pane, r, ctx.timezone, ctx.link.org), range, focus);
+    return links('Explore', r => exploreUrl(pane, r, ctx.timezone, ctx.link.org), range, focus, format);
   }
   return links('Panel', r => {
     const { path, params } = panelTarget(ctx, panel, r);
     return `${BASE}${path}?${params}`;
-  }, range, focus);
+  }, range, focus, format);
 }

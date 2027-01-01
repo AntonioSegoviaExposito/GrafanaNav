@@ -1,6 +1,7 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { json, makeRoot, setCookies, settings, startGrafana, startServer, text } from './helpers.js';
 
 const sandbox = makeRoot();
@@ -40,7 +41,7 @@ after(async () => {
 
 test('only the generic datasource query may mutate data and is non-idempotent', async () => {
   const { tools } = await client.listTools();
-  assert.deepEqual(tools.map(t => t.name).sort(), ['grafana_alerts', 'grafana_dashboards', 'grafana_datasources', 'grafana_panel', 'grafana_query', 'grafana_trace', 'loki_datasources', 'loki_labels', 'loki_query', 'prom_datasources', 'prom_labels', 'prom_query']);
+  assert.deepEqual(tools.map(t => t.name).sort(), ['grafana_alerts', 'grafana_dashboards', 'grafana_datasources', 'grafana_panel', 'grafana_query', 'grafana_trace', 'loki_datasources', 'loki_labels', 'loki_query', 'prom_datasources', 'prom_labels', 'prom_query', 'tempo_query']);
   for (const t of tools) {
     assert.equal(t.annotations.openWorldHint, true);
     assert.equal(t.annotations.readOnlyHint, t.name !== 'grafana_query', t.name);
@@ -102,4 +103,53 @@ test('extract only looks at the first 100000 characters of a line and says when 
 
   const miss = text(await client.callTool({ name: 'loki_query', arguments: { query: '{huge="1"}', extract: 'xneedle' } }));
   assert.ok(miss.includes('(no `extract` match in first 100000 chars)'), miss);
+});
+
+test('tools/list alone exposes discovery, concrete examples and optional filters within the old catalog size', async () => {
+  const { tools } = await client.listTools();
+  const byName = Object.fromEntries(tools.map(t => [t.name, t]));
+  const dashboards = byName.grafana_dashboards;
+  const validator = new AjvJsonSchemaValidator();
+  assert.deepEqual(dashboards.inputSchema.required ?? [], []);
+  assert.deepEqual(byName.grafana_panel.inputSchema.required, ['url']);
+  for (const tool of tools) assert.ok(tool.inputSchema.properties.format.enum.includes('json'), tool.name);
+  for (const [name, sample] of [
+    ['grafana_dashboards', { query: 'checkout' }], ['grafana_dashboards', { tag: 'payments' }],
+    ['grafana_dashboards', { uid: 'shop', variables: true }], ['grafana_dashboards', { folder: 'web' }],
+    ['prom_labels', { label: '__name__', contains: 'http' }], ['prom_labels', { selector: 'up', label: 'job' }],
+    ['prom_query', { query: 'up', instant: true }],
+    ['prom_query', { query: 'group by (slot,topic) (queue_depth)', instant: true, output: 'labels' }],
+    ['tempo_query', { query: '{ status = error }' }],
+    ['tempo_query', { query: '{} | rate() by (resource.service.name)', step: '30s' }],
+    ['grafana_dashboards', { uids: ['shop', 'api'], inspect: true }],
+  ]) {
+    const tool = byName[name];
+    assert.ok(tool.description.includes(JSON.stringify(sample)), name);
+    const result = validator.getValidator(tool.inputSchema)(sample);
+    assert.ok(result.valid, name + ' ' + result.errorMessage);
+  }
+  assert.ok(Buffer.byteLength(JSON.stringify({ tools })) < 29318);
+});
+
+test('a misspelled label search points to contains before any HTTP request', async () => {
+  const start = grafana.requests.length;
+  for (const name of ['prom_labels', 'loki_labels']) {
+    const r = await client.callTool({ name, arguments: { search: 'http' } });
+    assert.ok(r.isError);
+    assert.match(text(r), /search.*contains/);
+  }
+  assert.equal(grafana.requests.length, start);
+});
+
+test('JSON log output keeps duplicate entries, nanoseconds and original lines and refuses text-only filters', async () => {
+  const args = { query: '{app="payments"}', format: 'json' };
+  const result = await client.callTool({ name: 'loki_query', arguments: args });
+  const [stream] = JSON.parse(text(result)).queries[0].data.result;
+  assert.equal(stream.values.length, 100);
+  assert.equal(stream.values[1][0], String(T0 + 1n));
+  assert.equal(stream.values[1][1], stream.values[2][1]);
+  const n = grafana.requests.length;
+  const bad = await client.callTool({ name: 'loki_query', arguments: { ...args, extract: 'error' } });
+  assert.equal(bad.isError, true);
+  assert.equal(grafana.requests.length, n);
 });

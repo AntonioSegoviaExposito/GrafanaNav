@@ -1,5 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { json, makeRoot, setCookies, startGrafana, startServer, text } from './helpers.js';
 import { summarizeTrace } from '../src/trace.js';
 
@@ -30,6 +31,8 @@ before(async () => {
     const post = JSON.parse(body);
     posts.push(post);
     const id = post.queries[0].query;
+    if (post.queries[0].queryType === 'traceql') return traceQL(res, id);
+    if (id === '0'.repeat(15) + 'a'.repeat(17)) return json(res, { results: { A: { frames: [] } } });
     if (id === root) return json(res, { results: { A: { error: 'failed to get trace with id: abc Status: Not Found', status: 500 } } }, 400);
     if (id === child) return json(res, {}, 403);
     if (id === 'd'.repeat(16)) return json(res, { message: 'Trace not found' }, 404);
@@ -152,4 +155,94 @@ test('partial traces report missing parents and large traces keep bounded summar
   assert.deepEqual(detail.children, large.slice(0, 25).map(s => s.spanID));
   assert.equal(detail.nextPage, 2);
   assert.throws(() => summarizeTrace(rows, { traceId: other }), /mismatched/);
+});
+
+test('padded 128-bit IDs use the same value for the lookup and reply, while invalid IDs never reach Tempo', async () => {
+  const id = traceId.slice(1).toUpperCase();
+  assert.equal((await read({ traceId: id })).traceId, traceId);
+  assert.equal(posts.at(-1).queries[0].query, traceId);
+  const short = 'a'.repeat(17);
+  assert.equal((await read({ traceId: short })).traceId, short.padStart(32, '0'));
+  assert.equal(posts.at(-1).queries[0].query, short.padStart(32, '0'));
+  await read({ traceId: root });
+  assert.equal(posts.at(-1).queries[0].query, root);
+  const n = posts.length;
+  for (const bad of ['a'.repeat(15), 'a'.repeat(33), 'g'.repeat(31), '../' + root]) await read({ traceId: bad }, true);
+  assert.equal(posts.length, n);
+});
+
+function traceQL(res, query) {
+  if (query === 'bad') return json(res, { results: { A: { status: 500, error: 'trace not found' } } }, 404);
+  if (query === 'empty') return json(res, { results: { A: { frames: [] } } });
+  const table = {
+    schema: { fields: ['traceID', 'startTime', 'traceService', 'traceName', 'traceDuration', 'nested'].map(name => ({ name })) },
+    data: { values: [[traceId.slice(1)], [time], ['api'], ['GET'], [12], [{ secret: 'nested data' }]] },
+  };
+  const metric = {
+    schema: {
+      fields: [{ name: 'time', type: 'time' }, { name: 'api', type: 'number', labels: { service: 'api' } }],
+      meta: { notices: [{ text: 'backend warning' }] },
+    },
+    data: { values: [[time, time + 1000, time + 2000, time + 3000], [0, null, null, 9]], entities: [null, { NaN: [2] }] },
+  };
+  const exemplar = {
+    schema: { name: 'exemplar', fields: ['Time', 'Value', 'traceId'].map(name => ({ name })) },
+    data: { values: [[time], [0], [traceId]] },
+  };
+  if (query === 'broken') metric.data.values[0].pop();
+  const frames = query.includes('|') || query === 'broken' ? [metric, exemplar] : [table];
+  return json(res, { results: { A: { status: 206, frames } } });
+}
+
+test('Tempo search uses a bounded TraceQL model and returns IDs suitable for grafana_trace', async () => {
+  const query = '{ status = error }';
+  const response = await client.callTool({ name: 'tempo_query', arguments: { query, limit: 1 } });
+  const post = posts.at(-1);
+  assert.equal(+post.to - +post.from, 900000);
+  assert.deepEqual(post.queries, [{
+    queryType: 'traceql', query, limit: 1, refId: 'A', datasource: { uid: 'tempo-main', type: 'tempo' },
+  }]);
+  const result = JSON.parse(text(response));
+  assert.deepEqual(result.items, [{ traceId, startTime: time, service: 'api', name: 'GET', durationMs: 12 }]);
+  assert.equal(result.limitReached, true);
+  assert.equal(result.partial, true);
+  assert.equal((await read({ traceId: result.items[0].traceId })).found, true);
+  const empty = await client.callTool({ name: 'tempo_query', arguments: { query: 'empty' } });
+  assert.deepEqual(JSON.parse(text(empty)).items, []);
+});
+
+test('TraceQL metrics preserve gaps, non-finite values, exemplars, warnings and original time order', async () => {
+  const args = { query: '{} | rate()', step: '1s', from: String(time), to: String(time + 3000) };
+  const compact = text(await client.callTool({ name: 'tempo_query', arguments: args }));
+  assert.match(compact, /service="api".*\[1760000000,0\],\[1760000001,null\],\[1760000002,NaN\],\[1760000003,9\]/);
+  assert.ok(compact.includes(traceId));
+  assert.match(compact, /PARTIAL RESULT/);
+  assert.match(compact, /backend warning/);
+  assert.equal(posts.at(-1).queries[0].step, '1s');
+  const n = posts.length;
+  const out = await client.callTool({ name: 'tempo_query', arguments: { ...args, format: 'json', output: 'summary' } });
+  assert.equal(posts.length, n + 1);
+  const summary = JSON.parse(text(out));
+  const stats = summary.queries[0].summary[0];
+  assert.equal(stats.avg, 4.5);
+  assert.equal(stats.missing, 1);
+  assert.equal(stats.nonFinite, 1);
+  assert.ok(summary.queries[0].warnings.some(w => w.includes('206')));
+  const { data } = JSON.parse(await readFile(summary.file, 'utf8')).queries[0];
+  assert.equal(data.exemplars[0].traceId, traceId);
+  assert.deepEqual(data.result[0].values.map(p => p[1]), ['0', null, 'NaN', '9']);
+});
+
+test('Tempo errors stay distinct from empty search and cannot trigger fallback POSTs', async () => {
+  const n = posts.length;
+  for (const args of [{ query: '' }, { query: '{}', datasource: 'sql' }, { query: '{}', limit: 101 }]) {
+    assert.ok((await client.callTool({ name: 'tempo_query', arguments: args })).isError);
+  }
+  assert.equal(posts.length, n);
+  for (const query of ['bad', 'broken']) {
+    const response = await client.callTool({ name: 'tempo_query', arguments: { query } });
+    assert.ok(response.isError);
+    assert.match(text(response), /404|Invalid Grafana data frame/);
+  }
+  assert.equal(posts.length, n + 2);
 });

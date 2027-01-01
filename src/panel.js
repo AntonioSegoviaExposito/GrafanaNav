@@ -1,4 +1,4 @@
-import { dashboardIndex, expandPanel, openDashboard, panelTitle } from './dashboard.js';
+import { dashboardIndex, expandPanel, openDashboard, panelTitle, selectPanel, dashboardInfo } from './dashboard.js';
 import { jsonResult } from './files.js';
 import { focusText, panelLinks, wantsLink } from './links.js';
 import { loki, lokiRange } from './loki.js';
@@ -99,41 +99,62 @@ async function readPanel(ctx, panel, args, range, path = []) {
   return lines.join('\n');
 }
 
+function inspectPanel(panel, refId) {
+  const targets = (panel.targets ?? []).filter(t => !refId || t.refId === refId);
+  if (refId && !targets.length) throw new Error(`No query with refId "${refId}".`);
+  return { id: panel.id, title: panel.title, datasource: panel.datasource, targets };
+}
+
+async function panelBatch(ctx, args) {
+  const items = [];
+  for (const id of new Set(args.panels)) {
+    try {
+      if (Date.now() >= ctx.deadline) throw new Error('Call deadline reached.');
+      const selected = selectPanel(ctx.panels, ctx.inTab, String(id));
+      const panel = await expandPanel(ctx, selected);
+      if (args.inspect) items.push(inspectPanel(panel, args.refId));
+      else items.push(await readPanel(ctx, panel, args, panelRange(ctx, panel, args)));
+    } catch (err) {
+      items.push(args.inspect ? { id, error: err.message } : `#${id}  ERR ${err.message}`);
+    }
+  }
+  if (args.inspect) return jsonResult({ items }, args.format);
+  return args.report.finish(items.join('\n\n'), { dashboard: ctx.title, batch: true });
+}
+
 export async function queryPanel(args) {
   const offsets = comparisonOffsets(args.compare);
-  const ctx = await openDashboard(args);
-  if (!ctx.panel) return dashboardIndex(ctx);
-  const panel = await expandPanel(ctx, ctx.panel);
-  if (args.inspect) {
-    // Return stored models before resolving time macros, variable lookups or plugin-specific expressions.
-    const targets = (panel.targets ?? []).filter(t => !args.refId || t.refId === args.refId);
-    if (args.refId && !targets.length) throw new Error(`No query with refId "${args.refId}".`);
-    return jsonResult({
-      id: panel.id, title: panel.title, datasource: panel.datasource, targets,
-    });
+  const link = wantsLink(args);
+  if (args.panels && (args.panel != null || link || args.focus || args.screenshot || args.reviewOnly)) {
+    throw new Error('Pass panels with a dashboard URL only. Use a single panel for links or screenshots.');
   }
+  const ctx = await openDashboard(args);
+  const report = queryResults(args.output, args.format);
+  if (args.panels) return panelBatch(ctx, { ...args, offsets, report });
+  if (!ctx.panel) return args.format ? jsonResult(dashboardInfo(ctx, args), args.format) : dashboardIndex(ctx);
+  const panel = await expandPanel(ctx, ctx.panel);
+  if (args.inspect) return jsonResult(inspectPanel(panel, args.refId), args.format);
   const range = panelRange(ctx, panel, args);
   const focus = focusRange(range, args.focus, ctx.now);
-  const link = wantsLink(args);
   const lines = [];
   if (args.reviewOnly) {
     if (!link && !args.screenshot) throw new Error('Request a link or screenshot for reviewOnly.');
     lines.push(panelTitle(panel));
   } else {
-    const report = queryResults(args.output);
     const data = await readPanel(ctx, panel, { ...args, offsets, report }, range);
-    lines.push(await report.finish(`${ctx.title}  ·  raw query results before display calculations\n\n${data}`));
+    lines.push(`${ctx.title}  ·  raw query results before display calculations\n\n${data}`);
   }
-  if (link) lines.push(panelLinks(ctx, panel, range, focus));
-  else if (focus && args.screenshot) lines.push(focusText(focus));
+  const links = link ? panelLinks(ctx, panel, range, focus, args.format) : undefined;
+  if (!link && focus && args.screenshot) lines.push(focusText(focus));
+  let image;
   if (args.screenshot) {
     try {
-      const image = await screenshot(ctx, panel, focus ?? range);
-      return [{ type: 'text', text: lines.join('\n\n') }, image];
+      image = await screenshot(ctx, panel, focus ?? range);
     } catch (err) {
       if (args.reviewOnly && !link) throw err;
       lines.push(`Warning: Screenshot unavailable. ${err.message}`);
     }
   }
-  return lines.join('\n\n');
+  const text = await report.finish(lines.join('\n\n'), { panelId: panel.id, links });
+  return image ? [{ type: 'text', text }, image] : text;
 }
